@@ -4,11 +4,11 @@ Unicode true
 !endif
 !include "MUI2.nsh"
 Name "Mardiq"
-OutFile "../dist/Mardiq-setup-x64.exe"
+OutFile "..\dist\Mardiq-setup-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\Mardiq"
 RequestExecutionLevel user
-Icon "../assets/mardiq.ico"
-UninstallIcon "../assets/mardiq.ico"
+Icon "..\assets\mardiq.ico"
+UninstallIcon "..\assets\mardiq.ico"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
@@ -25,7 +25,7 @@ FunctionEnd
 Section
   SetRegView 64
   SetOutPath "$INSTDIR"
-  File "../dist/mardiq.exe"
+  File "..\dist\mardiq.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Mardiq.lnk" "$INSTDIR\mardiq.exe"
   WriteRegStr HKCU "Software\Classes\Applications\mardiq.exe" "FriendlyAppName" "Mardiq"
