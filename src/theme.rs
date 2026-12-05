@@ -82,7 +82,7 @@ impl Theme {
                 version: 1,
                 name: name.into(),
                 serif,
-                size: if serif { 18. } else { 17. },
+                size: if serif { 17. } else { 16. },
                 leading: if serif { 1.65 } else { 1.6 },
                 width: if serif { 720. } else { 700. },
                 heading_scale: 1.,
