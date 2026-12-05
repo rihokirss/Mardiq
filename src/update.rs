@@ -86,17 +86,38 @@ pub fn take_error() -> Option<String> {
 struct State {
     ready: Option<String>,
     announced: bool,
+    #[cfg(windows)]
+    manual: CheckStatus,
 }
-#[derive(Clone, Default)]
-pub struct Updates(Arc<Mutex<State>>);
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum CheckStatus {
+    #[default]
+    Idle,
+    Disabled,
+    Checking,
+    Current,
+    Ready,
+    Busy,
+    InstallFailed,
+    Failed,
+}
+
+#[derive(Default)]
+pub struct Updates {
+    state: Arc<Mutex<State>>,
+    #[cfg(windows)]
+    request: Option<std::sync::mpsc::Sender<()>>,
+}
 impl Updates {
     /// Version that will be installed when the application closes.
     pub fn ready(&self) -> Option<String> {
-        self.0.lock().unwrap().ready.clone()
+        self.state.lock().unwrap().ready.clone()
     }
     /// The same version, once, for an announcement.
     pub fn news(&self) -> Option<String> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         if state.announced {
             return None;
         }
@@ -119,9 +140,11 @@ mod windows {
     use anyhow::{Context, bail};
     use sha2::{Digest, Sha256};
     use std::{
+        fs::{OpenOptions, TryLockError},
         os::windows::process::CommandExt,
         path::Path,
         process::Command,
+        sync::mpsc::{self, RecvTimeoutError},
         time::{Duration, SystemTime},
     };
 
@@ -211,71 +234,130 @@ mod windows {
                 .and_then(|at| SystemTime::now().duration_since(at).ok())
                 .is_none_or(|age| age >= QUIET)
     }
-    fn check() -> Result<()> {
+    fn check(manual: bool) -> Result<Option<CheckStatus>> {
         let dir = folder();
         fs::create_dir_all(&dir)?;
-        let stamp = dir.join("checked");
-        if !due(&stamp) {
-            return Ok(());
+        // A manual check bypasses the timestamp, so serialize downloads across windows.
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("check.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(Some(CheckStatus::Busy)),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
         }
-        fs::write(&stamp, "")?;
+        let stamp = dir.join("checked");
+        if !manual && !due(&stamp) {
+            return Ok(None);
+        }
+        fs::File::create(stamp)?.set_modified(SystemTime::now())?;
         let (endpoint, local) = endpoint();
-        let listing = dir.join("latest.json");
+        let scratch = tempfile::tempdir_in(&dir)?;
+        let listing = scratch.path().join("latest.json");
         download(&endpoint, &listing, local)?;
         let manifest: Manifest = serde_json::from_slice(&fs::read(&listing)?)?;
-        let _ = fs::remove_file(listing);
         // The version becomes part of a file name; accept digits and dots only.
         ensure!(
             number(&manifest.version).is_some(),
             "Invalid release version"
         );
-        if !newer(&manifest.version)
-            || staged(&manifest.version).exists()
-            || dir.join(format!("skip-{}", manifest.version)).exists()
-        {
-            return Ok(());
+        if !newer(&manifest.version) {
+            return Ok(Some(CheckStatus::Current));
         }
-        let part = dir.join(format!("mardiq-{}.part", manifest.version));
-        download(&manifest.url, &part, local)?;
-        let checked = fs::read(&part)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| verify(RELEASE_KEY, &bytes, &manifest.signature, &manifest.version));
-        if let Err(e) = checked {
-            let _ = fs::remove_file(part);
-            return Err(e);
+        if dir.join(format!("skip-{}", manifest.version)).exists() {
+            return Ok(Some(CheckStatus::InstallFailed));
         }
         let target = staged(&manifest.version);
-        fs::write(target.with_extension("minisig"), &manifest.signature)?;
-        fs::rename(part, target)?;
-        Ok(())
+        if !target.exists() {
+            let part = scratch.path().join(ASSET);
+            download(&manifest.url, &part, local)?;
+            verify(
+                RELEASE_KEY,
+                &fs::read(&part)?,
+                &manifest.signature,
+                &manifest.version,
+            )?;
+            fs::write(target.with_extension("minisig"), &manifest.signature)?;
+            fs::rename(part, target)?;
+        }
+        Ok(Some(CheckStatus::Ready))
     }
     impl Updates {
         pub fn start(ctx: eframe::egui::Context) -> Self {
-            let updates = Self::default();
             let off = std::env::var("MARDIQ_UPDATE").is_ok_and(|v| v == "off")
                 || std::env::var_os("MARDIQ_CAPTURE").is_some();
-            if !off {
-                let state = updates.0.clone();
-                std::thread::spawn(move || {
-                    // Let the first frames and short-lived viewer windows go by.
-                    std::thread::sleep(Duration::from_secs(4));
-                    loop {
-                        if let Err(e) = check() {
-                            eprintln!("Update check failed: {e}");
-                        }
-                        if let Some(version) = waiting() {
-                            let mut state = state.lock().unwrap();
-                            if state.ready.as_deref() != Some(&version) {
-                                state.ready = Some(version);
-                                state.announced = false;
-                                ctx.request_repaint();
-                            }
-                        }
-                        std::thread::sleep(INTERVAL);
-                    }
-                });
+            if off {
+                return Self::default();
             }
+            let (request, requests) = mpsc::channel();
+            let updates = Self {
+                request: Some(request),
+                ..Default::default()
+            };
+            let state = updates.state.clone();
+            std::thread::spawn(move || {
+                // Automatic checks wait for the first frames. A manual click wakes the worker.
+                let mut delay = Duration::from_secs(4);
+                loop {
+                    let manual = match requests.recv_timeout(delay) {
+                        Ok(()) => true,
+                        Err(RecvTimeoutError::Timeout) => false,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    };
+                    let result = match check(manual) {
+                        Ok(result) => result,
+                        Err(e) => {
+                            eprintln!("Update check failed: {e}");
+                            Some(CheckStatus::Failed)
+                        }
+                    };
+                    let ready = waiting();
+                    let mut state = state.lock().unwrap();
+                    let changed = state.ready != ready;
+                    if changed {
+                        state.ready = ready;
+                        state.announced = false;
+                    }
+                    if manual {
+                        state.manual = match result {
+                            Some(CheckStatus::Current | CheckStatus::Ready)
+                                if state.ready.is_some() =>
+                            {
+                                CheckStatus::Ready
+                            }
+                            Some(CheckStatus::Ready) | None => CheckStatus::Failed,
+                            Some(status) => status,
+                        };
+                    }
+                    drop(state);
+                    if manual || changed {
+                        ctx.request_repaint();
+                    }
+                    delay = INTERVAL;
+                }
+            });
             updates
+        }
+        pub fn manual_status(&self) -> CheckStatus {
+            if self.request.is_none() {
+                CheckStatus::Disabled
+            } else {
+                self.state.lock().unwrap().manual
+            }
+        }
+        pub fn check_now(&self) {
+            let Some(request) = &self.request else { return };
+            let mut state = self.state.lock().unwrap();
+            if state.manual != CheckStatus::Checking {
+                state.manual = if request.send(()).is_ok() {
+                    CheckStatus::Checking
+                } else {
+                    CheckStatus::Failed
+                };
+            }
         }
         /// Windows cannot overwrite a running executable. Stage the verified file beside it and
         /// leave a hidden helper to swap it in once this process is gone.

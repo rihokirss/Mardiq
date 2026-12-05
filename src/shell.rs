@@ -418,7 +418,72 @@ impl App {
                         .size(12.)
                         .color(t.faint()),
                 );
+                #[cfg(windows)]
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    use update::CheckStatus;
+                    let enabled = !matches!(
+                        self.updates.manual_status(),
+                        CheckStatus::Disabled | CheckStatus::Checking
+                    );
+                    if ui
+                        .add_enabled_ui(enabled, |ui| {
+                            ui::button(
+                                ui,
+                                t,
+                                None,
+                                l("Kontrolli uuendusi", "Check for updates"),
+                                Tone::Soft,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.updates.check_now();
+                    }
+                });
             });
+            #[cfg(windows)]
+            {
+                use update::CheckStatus;
+                let message = match self.updates.manual_status() {
+                    CheckStatus::Idle => None,
+                    CheckStatus::Disabled => Some(l(
+                        "Uuenduste kontroll on välja lülitatud.",
+                        "Update checks are disabled.",
+                    )),
+                    CheckStatus::Checking => {
+                        Some(l("Kontrollin uuendusi…", "Checking for updates…"))
+                    }
+                    CheckStatus::Current => Some(l(
+                        "Kasutad uusimat versiooni.",
+                        "You're using the latest version.",
+                    )),
+                    CheckStatus::Ready => Some(l(
+                        "Uuendus paigaldatakse sulgemisel.",
+                        "The update will install on close.",
+                    )),
+                    CheckStatus::Busy => Some(l(
+                        "Teine Mardiqi aken juba kontrollib uuendusi.",
+                        "Another Mardiq window is checking for updates.",
+                    )),
+                    CheckStatus::InstallFailed => Some(l(
+                        "Uuenduse paigaldamine ebaõnnestus.",
+                        "The update could not be installed.",
+                    )),
+                    CheckStatus::Failed => Some(l(
+                        "Uuenduste kontroll ebaõnnestus.",
+                        "Could not check for updates.",
+                    )),
+                };
+                if let Some(message) = message {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.);
+                        ui.add(
+                            Label::new(RichText::new(message).size(12.).color(t.muted())).wrap(),
+                        );
+                    });
+                }
+            }
             ui.add_space(2.);
         });
     }
