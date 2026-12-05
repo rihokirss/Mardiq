@@ -1,0 +1,38 @@
+[package]
+name = "mardiq"
+version = "0.1.0"
+edition = "2024"
+description = "Native Markdown reader and editor"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+directories = "6"
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+egui_extras = { version = "0.31.1", features = ["svg", "image"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp"] }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
+resvg = "0.45"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+tempfile = "3"
+open = "5"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+
+[build-dependencies]
+embed-resource = "3"

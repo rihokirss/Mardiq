@@ -1,0 +1,1283 @@
+use crate::{
+    document::{Document, Origin},
+    icons::Icon,
+    markdown::{Alignment, Block, Kind, Mark, Quote},
+    media::{Media, MediaCache},
+    syntax::Highlighter,
+    theme::{Theme, color, mix},
+    ui,
+};
+use eframe::egui::{
+    style::ScrollAnimation,
+    text::{CCursor, CCursorRange, LayoutJob},
+    *,
+};
+use std::{f32::consts::PI, ops::Range, sync::Arc};
+
+/// Heading sizes relative to body text.
+const SCALE: [f32; 6] = [2.1, 1.5, 1.25, 1.1, 1., 0.92];
+
+pub fn byte_at(s: &str, ch: usize) -> usize {
+    s.char_indices().nth(ch).map_or(s.len(), |(i, _)| i)
+}
+/// Distance from the top of a row to the baseline of `font`.
+fn ascent(ctx: &Context, font: FontId) -> f32 {
+    let size = font.size;
+    ctx.fonts(|f| f.layout_no_wrap("x".into(), font, Color32::WHITE))
+        .rows
+        .first()
+        .and_then(|r| r.glyphs.first())
+        .map_or(size * 0.8, |g| g.pos.y)
+}
+fn job(ctx: &Context, b: &Block, t: &Theme, text: &str) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let head = if let Kind::Heading(n) = b.kind {
+        Some(n.clamp(1, 6) as usize)
+    } else {
+        None
+    };
+    let size = match (head, &b.kind) {
+        (Some(n), _) => t.size * SCALE[n - 1] * t.heading_scale,
+        (_, Kind::Cell { .. }) => t.size * 0.95,
+        _ => t.size,
+    };
+    let line = match head {
+        Some(n) if n <= 2 => size * 1.2,
+        Some(_) => size * 1.3,
+        None => size * t.leading,
+    };
+    let tracking = match head {
+        Some(1) => -0.02,
+        Some(2) => -0.015,
+        Some(3) => -0.01,
+        _ => 0.,
+    } * size;
+    // Serif display sizes read best at regular weight; small serif headings need the weight to stand out.
+    let strong = match head {
+        Some(n) => !t.serif || n >= 4,
+        None => matches!(b.kind, Kind::Cell { header: true, .. }),
+    };
+    let ink = if head == Some(6) {
+        t.muted()
+    } else {
+        color(t.ink)
+    };
+    // Rows hang glyphs from their top, so the smaller code face would ride high. A shorter, centred
+    // line box drops it onto the text baseline and keeps its background snug.
+    let code_line = b.spans.iter().any(|s| s.mark.code).then(|| {
+        let body = ascent(ctx, FontId::new(size, ui::face(t.serif, strong, false).0));
+        let mono = ascent(ctx, FontId::new(size * 0.87, FontFamily::Monospace));
+        (line - 2. * (body - mono)).clamp(size * 0.9, line)
+    });
+    let base = |m: &Mark| {
+        let (family, slant) = if m.code {
+            (FontFamily::Monospace, m.italic)
+        } else {
+            ui::face(t.serif, m.bold || strong, m.italic)
+        };
+        let c = if m.link.is_some() || m.note {
+            color(t.accent)
+        } else if m.strike {
+            t.muted()
+        } else {
+            ink
+        };
+        let scale = if m.code {
+            0.87
+        } else if m.note {
+            0.72
+        } else {
+            1.
+        };
+        TextFormat {
+            font_id: FontId::new(size * scale, family),
+            extra_letter_spacing: tracking,
+            color: c,
+            background: if m.code {
+                color(t.code)
+            } else {
+                Color32::TRANSPARENT
+            },
+            italics: slant,
+            line_height: Some(code_line.filter(|_| m.code).unwrap_or(line)),
+            // Zero-width strokes only mark the run. `decorate` draws the lines from the baseline,
+            // because the built-in ones follow the line box and drift away under generous leading.
+            underline: if m.link.is_some() {
+                Stroke::new(0.0_f32, mix(t.paper, t.accent, 0.5))
+            } else {
+                Stroke::NONE
+            },
+            strikethrough: if m.strike {
+                Stroke::new(0.0_f32, c)
+            } else {
+                Stroke::NONE
+            },
+            valign: if m.code {
+                Align::Center
+            } else if m.note {
+                Align::TOP
+            } else {
+                Align::BOTTOM
+            },
+        }
+    };
+    job.first_row_min_height = line;
+    if text == b.text && !b.spans.is_empty() {
+        for s in &b.spans {
+            job.append(&text[s.shown.clone()], 0., base(&s.mark))
+        }
+    } else {
+        job.append(text, 0., base(&Mark::default()))
+    }
+    job
+}
+fn decorate(painter: &Painter, gal: &Galley, origin: Pos2) {
+    let marked = |s: Stroke| s.width == 0. && s.color != Color32::TRANSPARENT;
+    let sections = &gal.job.sections;
+    if !sections
+        .iter()
+        .any(|s| marked(s.format.underline) || marked(s.format.strikethrough))
+    {
+        return;
+    }
+    let draw = |run: Option<(usize, f32, f32, f32)>| {
+        let Some((section, from, to, baseline)) = run else {
+            return;
+        };
+        let f = &sections[section].format;
+        let size = f.font_id.size;
+        for (stroke, dy) in [
+            (f.underline, (size * 0.15).max(2.)),
+            (f.strikethrough, -size * 0.27),
+        ] {
+            if marked(stroke) {
+                painter.hline(
+                    origin.x + from..=origin.x + to,
+                    (origin.y + baseline + dy).round() + 0.5,
+                    Stroke::new((size / 15.).clamp(1., 2.), stroke.color),
+                );
+            }
+        }
+    };
+    for row in &gal.rows {
+        let mut run: Option<(usize, f32, f32, f32)> = None;
+        for g in &row.glyphs {
+            let section = g.section_index as usize;
+            let end = g.pos.x + g.advance_width;
+            match &mut run {
+                Some((current, _, to, _)) if *current == section => *to = end,
+                _ => {
+                    draw(run.take());
+                    let f = &sections[section].format;
+                    if marked(f.underline) || marked(f.strikethrough) {
+                        run = Some((section, g.pos.x, end, g.pos.y));
+                    }
+                }
+            }
+        }
+        draw(run);
+    }
+}
+/// Split sections so that every find hit inside the block gets a background.
+fn mark_hits(j: &mut LayoutJob, b: &Block, hits: &[Range<usize>], current: Option<usize>, t: &Theme) {
+    let (Some(a), Some(z)) = (b.spans.first(), b.spans.last()) else {
+        return;
+    };
+    let from = hits.partition_point(|h| h.end <= a.src.start);
+    if from == hits.len() || hits[from].start >= z.src.end || j.sections.len() != b.spans.len() {
+        return;
+    }
+    let mut out = Vec::with_capacity(j.sections.len() + 4);
+    for (s, section) in b.spans.iter().zip(&j.sections) {
+        let mut at = s.shown.start;
+        let mut push = |r: Range<usize>, fill: Option<Color32>| {
+            if r.is_empty() {
+                return;
+            }
+            let mut part = section.clone();
+            part.byte_range = r;
+            if let Some(fill) = fill {
+                part.format.background = fill;
+            }
+            out.push(part);
+        };
+        let exact = s.src.len() == s.shown.len();
+        let mut k = hits.partition_point(|h| h.end <= s.src.start);
+        while !s.mark.math && k < hits.len() && hits[k].start < s.src.end {
+            let (lo, hi) = if exact {
+                (
+                    s.shown.start + hits[k].start.max(s.src.start) - s.src.start,
+                    s.shown.start + hits[k].end.min(s.src.end) - s.src.start,
+                )
+            } else {
+                (s.shown.start, s.shown.end)
+            };
+            if b.text.is_char_boundary(lo) && b.text.is_char_boundary(hi) && lo >= at {
+                push(at..lo, None);
+                push(
+                    lo..hi,
+                    Some(if current == Some(k) {
+                        mix(t.paper, t.accent, 0.55)
+                    } else {
+                        mix(t.paper, t.accent, 0.22)
+                    }),
+                );
+                at = hi;
+            }
+            k += 1;
+        }
+        push(at..s.shown.end, None);
+        if s.shown.is_empty() {
+            out.push(section.clone());
+        }
+    }
+    j.sections = out;
+}
+pub fn cursor(ctx: &Context, id: Id, from: usize, to: usize) {
+    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(
+        CCursor::new(from),
+        CCursor::new(to),
+    )));
+    TextEdit::store_state(ctx, id, state);
+    ctx.memory_mut(|m| m.request_focus(id));
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Jump {
+    /// Scroll only as far as needed, for typing and formatting.
+    Near,
+    /// Section navigation.
+    Top,
+    /// Find results.
+    Center,
+}
+#[derive(Default)]
+pub struct Reading {
+    pub active: Option<usize>,
+    pub selection: Option<Range<usize>>,
+    pub caret: usize,
+    pub edit_id: Option<Id>,
+    pub first_line: bool,
+    pub last_line: bool,
+    pub at_start: bool,
+    /// Every find hit as a source range, in order.
+    pub hits: Arc<Vec<Range<usize>>>,
+    pub hit: Option<usize>,
+    pub jump: Option<(usize, Jump, u8)>,
+    pub first: usize,
+    pub focus_caret: Option<(usize, usize)>,
+    pub heights: Vec<f32>,
+}
+impl Reading {
+    pub fn go(&mut self, row: usize, how: Jump) {
+        // Unmeasured rows above the target shift it; repeat until the layout settles.
+        self.jump = Some((row, how, if how == Jump::Near { 1 } else { 3 }));
+    }
+    pub fn current_hit(&self) -> Option<&Range<usize>> {
+        self.hit.and_then(|i| self.hits.get(i))
+    }
+}
+fn callout(q: Quote, t: &Theme, et: bool) -> (Icon, &'static str, Color32) {
+    let (icon, name, light, night) = match q {
+        Quote::Tip => (
+            Icon::Lightbulb,
+            if et { "Vihje" } else { "Tip" },
+            [22, 122, 84],
+            [104, 211, 160],
+        ),
+        Quote::Important => (
+            Icon::MessageSquareWarning,
+            if et { "Oluline" } else { "Important" },
+            [124, 77, 214],
+            [186, 156, 255],
+        ),
+        Quote::Warning => (
+            Icon::TriangleAlert,
+            if et { "Hoiatus" } else { "Warning" },
+            [166, 104, 0],
+            [236, 182, 84],
+        ),
+        Quote::Caution => (
+            Icon::OctagonAlert,
+            if et { "Ettevaatust" } else { "Caution" },
+            [200, 54, 54],
+            [255, 128, 118],
+        ),
+        _ => (
+            Icon::Info,
+            if et { "Märkus" } else { "Note" },
+            [36, 104, 214],
+            [116, 172, 255],
+        ),
+    };
+    (icon, name, color(if t.dark() { night } else { light }))
+}
+fn arc(c: Pos2, r: f32, from: f32, to: f32) -> impl Iterator<Item = Pos2> {
+    (0..=6).map(move |i| {
+        let a = from + (to - from) * i as f32 / 6.;
+        c + r * vec2(a.cos(), a.sin())
+    })
+}
+/// One slice of a rounded, outlined panel whose rows are laid out (and skipped) independently.
+fn slice(rect: Rect, first: bool, last: bool, radius: f32, fill: Color32, edge: Stroke) -> Shape {
+    let top = if first { radius as u8 } else { 0 };
+    let bottom = if last { radius as u8 } else { 0 };
+    let corners = CornerRadius {
+        nw: top,
+        ne: top,
+        sw: bottom,
+        se: bottom,
+    };
+    let mut shapes = vec![Shape::rect_filled(rect, corners, fill)];
+    if edge.is_empty() {
+        return shapes.remove(0);
+    }
+    let r = rect.shrink(0.5);
+    let (l, rt, tp, bt) = (r.left(), r.right(), r.top(), r.bottom());
+    match (first, last) {
+        (true, true) => shapes.push(Shape::rect_stroke(rect, corners, edge, StrokeKind::Inside)),
+        (true, false) => shapes.push(Shape::line(
+            std::iter::once(pos2(l, bt))
+                .chain(arc(pos2(l + radius, tp + radius), radius, PI, 1.5 * PI))
+                .chain(arc(pos2(rt - radius, tp + radius), radius, 1.5 * PI, 2. * PI))
+                .chain([pos2(rt, bt)])
+                .collect(),
+            edge,
+        )),
+        (false, true) => shapes.push(Shape::line(
+            std::iter::once(pos2(l, tp))
+                .chain(arc(pos2(l + radius, bt - radius), radius, PI, 0.5 * PI))
+                .chain(arc(pos2(rt - radius, bt - radius), radius, 0.5 * PI, 0.))
+                .chain([pos2(rt, tp)])
+                .collect(),
+            edge,
+        )),
+        (false, false) => {
+            shapes.push(Shape::line_segment([pos2(l, tp), pos2(l, bt)], edge));
+            shapes.push(Shape::line_segment([pos2(rt, tp), pos2(rt, bt)], edge));
+        }
+    }
+    Shape::Vec(shapes)
+}
+fn decode(path: &str) -> String {
+    let mut out = Vec::with_capacity(path.len());
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = path.get(i + 1..i + 3)
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| path.into())
+}
+pub struct Page<'a> {
+    pub rows: &'a [Block],
+    pub doc: &'a Document,
+    pub t: &'a Theme,
+    pub media: &'a mut MediaCache,
+    pub syntax: &'a mut Highlighter,
+    pub state: &'a mut Reading,
+    pub readonly: bool,
+    pub specimen: bool,
+    pub et: bool,
+    pub change: Option<String>,
+    pub expression: Option<Block>,
+}
+impl Page<'_> {
+    fn cell(&self, i: usize) -> Option<bool> {
+        match self.rows.get(i)?.kind {
+            Kind::Cell { header, .. } => Some(header),
+            _ => None,
+        }
+    }
+    fn listed(b: &Block) -> bool {
+        b.indent > 0 && !matches!(b.kind, Kind::Cell { .. })
+    }
+    /// Space above a block. Margins collapse; a heading holds on to what follows it.
+    fn gap(&self, i: usize) -> f32 {
+        let s = self.t.spacing;
+        let b = &self.rows[i];
+        if i == 0 {
+            return 0.;
+        }
+        let prev = &self.rows[i - 1];
+        if let Kind::Cell { header, .. } = b.kind
+            && self.cell(i - 1).is_some_and(|before| before || !header)
+        {
+            return 0.;
+        }
+        if b.group != 0 && b.group == prev.group {
+            return 0.;
+        }
+        let margin = |b: &Block, above: bool| match b.kind {
+            Kind::Heading(n) if above => s * [2.6, 2.5, 2., 1.8, 1.6, 1.6][n.clamp(1, 6) as usize - 1],
+            Kind::Heading(n) => s * [1.15, 0.85, 0.7, 0.6, 0.6, 0.6][n.clamp(1, 6) as usize - 1],
+            Kind::Rule => s * 2.2,
+            Kind::Body if b.group == 0 => s * 1.15,
+            _ => s * 1.5,
+        };
+        if matches!(prev.kind, Kind::Heading(_)) && !matches!(b.kind, Kind::Heading(_)) {
+            return margin(prev, false);
+        }
+        if Self::listed(b) && Self::listed(prev) && b.group == prev.group {
+            return if matches!(b.kind, Kind::Body) && matches!(prev.kind, Kind::Body) {
+                s * 0.42
+            } else {
+                s * 0.8
+            };
+        }
+        margin(prev, false).max(margin(b, true))
+    }
+    fn estimate(&self, i: usize, width: f32) -> f32 {
+        let t = self.t;
+        let b = &self.rows[i];
+        let body = t.size * t.leading;
+        self.gap(i)
+            + match b.kind {
+                Kind::Heading(n) => t.size * SCALE[n.clamp(1, 6) as usize - 1] * t.heading_scale * 1.25,
+                Kind::Code(_) => {
+                    (b.text.lines().count().max(1) as f32 * t.size * 1.35 + 26.).min(4000.)
+                }
+                Kind::Rule => 1.,
+                Kind::Image(_) | Kind::Math(true) => 120.,
+                Kind::Cell { .. } => body + 16.,
+                _ => {
+                    let per_line = (width / (t.size * 0.5)).max(10.);
+                    (body * (b.text.len() as f32 / per_line).ceil().max(1.)).min(2500.)
+                }
+            }
+    }
+    pub fn render(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        ui.spacing_mut().item_spacing.y = 0.;
+        if self.rows.is_empty() {
+            self.blank(ui);
+            return;
+        }
+        let mut i = 0;
+        self.state.heights.resize(self.rows.len(), 0.);
+        let clip = ui.clip_rect();
+        let mut first = false;
+        let mut skipped = 0.;
+        let mut weights: Option<(Range<usize>, Vec<f32>)> = None;
+        while i < self.rows.len() {
+            let mut end = i + 1;
+            if self.cell(i).is_some() {
+                while end < self.rows.len()
+                    && !matches!(self.rows[end - 1].kind, Kind::Cell { last: true, .. })
+                    && self.cell(end).is_some()
+                {
+                    end += 1
+                }
+            }
+            let y = ui.cursor().top() + skipped;
+            let h = self.state.heights[i];
+            let jump = self
+                .state
+                .jump
+                .filter(|(target, ..)| (i..end).contains(target));
+            if !first && y + h.max(t.size * t.leading) > clip.top() + 44. {
+                self.state.first = i;
+                first = true
+            }
+            if jump.is_none()
+                && self.state.active.is_none_or(|a| !(i..end).contains(&a))
+                && (y > clip.bottom() + 200. || h > 0. && y + h < clip.top() - 200.)
+            {
+                skipped += if h > 0. {
+                    h
+                } else {
+                    self.estimate(i, ui.available_width())
+                };
+                i = end;
+                continue;
+            }
+            if skipped > 0. {
+                ui.add_space(skipped);
+                skipped = 0.;
+            }
+            let gap = self.gap(i);
+            if let Some((_, how, left)) = jump {
+                let line = Rect::from_min_size(
+                    pos2(ui.cursor().left(), y + gap),
+                    vec2(ui.available_width(), t.size * t.leading),
+                );
+                match how {
+                    Jump::Near => ui.scroll_to_rect(line.expand2(vec2(0., 48.)), None),
+                    Jump::Top => ui.scroll_to_rect_animation(
+                        line.translate(vec2(0., -26.)),
+                        Some(Align::TOP),
+                        ScrollAnimation::none(),
+                    ),
+                    Jump::Center => ui.scroll_to_rect_animation(
+                        line,
+                        Some(Align::Center),
+                        ScrollAnimation::none(),
+                    ),
+                }
+                self.state.jump = (left > 1).then(|| (jump.unwrap().0, how, left - 1));
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(gap);
+            if self.cell(i).is_some() {
+                if weights.as_ref().is_none_or(|(r, _)| !r.contains(&i)) {
+                    weights = Some(self.columns(i, end - i));
+                }
+                self.table_row(ui, i, end, &weights.as_ref().unwrap().1);
+            } else if self.rows[i].quote.is_some() {
+                self.quoted(ui, i);
+            } else {
+                self.item(ui, i);
+            }
+            self.state.heights[i] = (ui.cursor().top() - y).max(1.);
+            i = end;
+        }
+        if skipped > 0. {
+            ui.add_space(skipped);
+        }
+    }
+    fn blank(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        let font = FontId::new(t.size, t.family());
+        if self.readonly {
+            ui.label(
+                RichText::new(if self.et {
+                    "See dokument on tühi."
+                } else {
+                    "This document is empty."
+                })
+                .font(font)
+                .color(t.faint()),
+            );
+            return;
+        }
+        let mut s = String::new();
+        let r = ui.add(
+            TextEdit::multiline(&mut s)
+                .frame(false)
+                .margin(Vec2::ZERO)
+                .desired_rows(1)
+                .desired_width(f32::INFINITY)
+                .font(font.clone())
+                .hint_text(
+                    RichText::new(if self.et {
+                        "Alusta kirjutamist…"
+                    } else {
+                        "Start writing…"
+                    })
+                    .font(font)
+                    .color(t.faint()),
+                ),
+        );
+        if ui.memory(|m| m.focused().is_none()) {
+            r.request_focus();
+        }
+        if r.changed() {
+            self.state.active = Some(0);
+            self.state.focus_caret = Some((0, s.chars().count()));
+            self.change = Some(s)
+        }
+    }
+    /// Table extent and relative column widths, from the longest cell of each column.
+    fn columns(&self, i: usize, n: usize) -> (Range<usize>, Vec<f32>) {
+        let mut start = i;
+        while start > 0 && self.cell(start) == Some(false) && self.cell(start - 1).is_some() {
+            start -= 1;
+        }
+        while start > 0 && self.cell(start - 1) == Some(true) {
+            start -= 1;
+        }
+        let mut end = start;
+        while self.cell(end) == Some(true) {
+            end += 1;
+        }
+        while self.cell(end) == Some(false) {
+            end += 1;
+        }
+        let mut longest = vec![0usize; n.max(1)];
+        let mut column = 0;
+        for b in &self.rows[start..end] {
+            if column < longest.len() {
+                longest[column] = longest[column].max(b.text.chars().count());
+            }
+            column = if matches!(b.kind, Kind::Cell { last: true, .. }) {
+                0
+            } else {
+                column + 1
+            };
+        }
+        (
+            start..end,
+            longest
+                .into_iter()
+                .map(|c| c.clamp(5, 42) as f32 + 4.)
+                .collect(),
+        )
+    }
+    fn table_row(&mut self, ui: &mut Ui, i: usize, end: usize, weights: &[f32]) {
+        let t = self.t;
+        let header = self.cell(i) == Some(true);
+        let last = self.cell(end) != Some(false);
+        let width = ui.available_width();
+        let total: f32 = (i..end)
+            .map(|ix| weights.get(ix - i).copied().unwrap_or(9.))
+            .sum();
+        // Text hangs from the top of its line box; shift the padding so it looks centred.
+        let sag = (t.size * (t.leading - 1.25) * 0.5).clamp(0., 5.) as i8;
+        let slot = ui.painter().add(Shape::Noop);
+        let origin = ui.cursor().min;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            for ix in i..end {
+                let w = (width * weights.get(ix - i).copied().unwrap_or(9.) / total).floor();
+                ui.allocate_ui_with_layout(vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w);
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: 13,
+                            right: 13,
+                            top: 7 + sag,
+                            bottom: 8 - sag,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width((w - 26.).max(24.));
+                            self.text(ui, ix);
+                        });
+                });
+            }
+        });
+        let rect = Rect::from_min_max(origin, pos2(origin.x + width, ui.cursor().top()));
+        let edge = Stroke::new(1.0_f32, color(t.line));
+        let mut shapes = vec![slice(
+            rect,
+            header,
+            last,
+            9.,
+            if header {
+                color(t.code)
+            } else {
+                Color32::TRANSPARENT
+            },
+            edge,
+        )];
+        if !last {
+            shapes.push(Shape::line_segment(
+                [
+                    pos2(rect.left() + 1., rect.bottom() - 0.5),
+                    pos2(rect.right() - 1., rect.bottom() - 0.5),
+                ],
+                Stroke::new(1.0_f32, mix(t.paper, t.line, if header { 1. } else { 0.6 })),
+            ));
+        }
+        ui.painter().set(slot, Shape::Vec(shapes));
+    }
+    fn quoted(&mut self, ui: &mut Ui, i: usize) {
+        let t = self.t;
+        let b = &self.rows[i];
+        let kind = b.quote.unwrap_or(Quote::Plain);
+        let first = i == 0 || self.rows[i - 1].group != b.group;
+        let last = self.rows.get(i + 1).is_none_or(|n| n.group != b.group);
+        let slot = ui.painter().add(Shape::Noop);
+        let origin = ui.cursor().min;
+        let width = ui.available_width();
+        ui.add_space(if first {
+            13.
+        } else if Self::listed(b) && Self::listed(&self.rows[i - 1]) {
+            t.spacing * 0.42
+        } else {
+            t.spacing * 0.8
+        });
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.add_space(18.);
+            ui.vertical(|ui| {
+                ui.set_width((width - 34.).max(40.));
+                if first && kind != Quote::Plain {
+                    let (icon, name, hue) = callout(kind, t, self.et);
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+                    icon.paint(
+                        ui,
+                        Rect::from_center_size(rect.left_center() + vec2(8., 0.), Vec2::splat(16.)),
+                        hue,
+                        16.,
+                    );
+                    ui.painter().text(
+                        rect.left_center() + vec2(24., 0.),
+                        Align2::LEFT_CENTER,
+                        name,
+                        ui::semi(13.),
+                        hue,
+                    );
+                    ui.add_space(5.);
+                }
+                self.item(ui, i);
+            });
+        });
+        ui.add_space(if last {
+            (13. - t.size * (t.leading - 1.25) * 0.5).max(7.)
+        } else {
+            0.
+        });
+        let rect = Rect::from_min_max(origin, pos2(origin.x + width, ui.cursor().top()));
+        let shape = if kind == Quote::Plain {
+            let bar = Rect::from_min_max(rect.min, pos2(rect.left() + 3., rect.bottom()));
+            let panel = Rect::from_min_max(pos2(rect.left() + 3., rect.top()), rect.max);
+            let (top, bottom) = (if first { 8 } else { 0 }, if last { 8 } else { 0 });
+            Shape::Vec(vec![
+                Shape::rect_filled(
+                    panel,
+                    CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ne: top,
+                        se: bottom,
+                    },
+                    color(t.quote),
+                ),
+                Shape::rect_filled(bar, 0., mix(t.paper, t.accent, 0.6)),
+            ])
+        } else {
+            let hue = callout(kind, t, self.et).2;
+            slice(
+                rect,
+                first,
+                last,
+                10.,
+                color(t.paper).lerp_to_gamma(hue, if t.dark() { 0.13 } else { 0.075 }),
+                Stroke::NONE,
+            )
+        };
+        ui.painter().set(slot, shape);
+    }
+    /// List geometry: marker gutter, nesting and the content beside it.
+    fn item(&mut self, ui: &mut Ui, i: usize) {
+        let b = &self.rows[i];
+        let t = self.t;
+        let marker = !b.prefix.is_empty() || b.task.is_some();
+        let level = if matches!(b.kind, Kind::Cell { .. }) {
+            0
+        } else {
+            b.indent
+        };
+        if level == 0 && !marker {
+            return self.content(ui, i);
+        }
+        let step = (t.size * 1.55).round();
+        let line = t.size * t.leading;
+        // Markers sit on the first line's x-height, wherever the leading puts the rest of the row.
+        let middle = ascent(ui.ctx(), FontId::new(t.size, t.family())) - t.size * 0.27;
+        let quiet = mix(t.paper, t.ink, 0.5);
+        let width = ui.available_width();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            let indent = level.saturating_sub(1) as f32 * step;
+            let mut used = indent;
+            ui.add_space(indent);
+            if !marker {
+                ui.add_space(step);
+                used += step;
+            } else if let Some((r, on)) = b.task.clone() {
+                let (rect, response) = ui.allocate_exact_size(
+                    vec2(step, line),
+                    if self.readonly {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
+                );
+                used += step;
+                response.widget_info(|| {
+                    WidgetInfo::selected(WidgetType::Checkbox, !self.readonly, on, &b.text)
+                });
+                let side = (t.size * 0.94).round().clamp(14., 22.);
+                let mark = Rect::from_min_size(
+                    pos2(
+                        rect.left() + 1.,
+                        (rect.top() + middle - t.size * 0.06 - side * 0.5).round(),
+                    ),
+                    Vec2::splat(side),
+                );
+                if on {
+                    ui.painter().rect_filled(mark, 5., color(t.accent));
+                    ui.painter().add(Shape::line(
+                        [(0.27, 0.52), (0.44, 0.69), (0.74, 0.33)]
+                            .map(|(x, y)| mark.min + side * vec2(x, y))
+                            .into(),
+                        Stroke::new(side * 0.11, t.on_accent()),
+                    ));
+                } else {
+                    ui.painter().rect_stroke(
+                        mark,
+                        5.,
+                        Stroke::new(
+                            1.5_f32,
+                            if response.hovered() || response.has_focus() {
+                                color(t.accent)
+                            } else {
+                                mix(t.paper, t.ink, 0.38)
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                }
+                if response.clicked() {
+                    let mut s = self.doc.text.to_string();
+                    s.replace_range(r, if on { "[ ]" } else { "[x]" });
+                    self.change = Some(s)
+                }
+            } else if b.prefix == "•" {
+                let (rect, _) = ui.allocate_exact_size(vec2(step, line), Sense::hover());
+                used += step;
+                let c = pos2(rect.left() + t.size * 0.5, rect.top() + middle);
+                let r = t.size * 0.135;
+                match level {
+                    0 | 1 => ui.painter().circle_filled(c, r, quiet),
+                    2 => ui.painter().circle_stroke(c, r, Stroke::new(1.2_f32, quiet)),
+                    _ => ui
+                        .painter()
+                        .rect_filled(Rect::from_center_size(c, Vec2::splat(r * 1.8)), 1., quiet),
+                };
+            } else {
+                // Ordered items and footnotes. Long labels widen their own gutter.
+                let note = b.prefix.starts_with('[');
+                let label = b.prefix.trim_matches(['[', ']']);
+                let font = FontId::new(if note { t.size * 0.8 } else { t.size }, t.family());
+                let text = ui.painter().layout_no_wrap(
+                    label.to_owned(),
+                    font,
+                    if note { color(t.accent) } else { quiet },
+                );
+                let w = step.max(text.size().x + t.size * 0.55);
+                let (rect, _) = ui.allocate_exact_size(vec2(w, line), Sense::hover());
+                used += w;
+                // Same face and row top as the text beside it, so the baselines agree.
+                ui.painter().galley(
+                    pos2(
+                        rect.right() - t.size * 0.45 - text.size().x,
+                        rect.top() + if note { t.size * 0.16 } else { 0. },
+                    ),
+                    text,
+                    quiet,
+                );
+            }
+            ui.vertical(|ui| {
+                ui.set_width((width - used).max(40.));
+                self.content(ui, i);
+            });
+        });
+    }
+    fn content(&mut self, ui: &mut Ui, i: usize) {
+        let b = &self.rows[i];
+        let t = self.t;
+        match &b.kind {
+            Kind::Rule => {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
+                ui.painter()
+                    .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, color(t.line)));
+            }
+            Kind::Image(path) => {
+                let media = if self.specimen && path == "mardiq-mark.svg" {
+                    Some(Media::Specimen)
+                } else if path.contains("://") {
+                    None
+                } else {
+                    match &self.doc.origin {
+                        Origin::File(p) => p.parent().map(|dir| Media::File(dir.join(decode(path)))),
+                        Origin::Host { id, .. } => Some(Media::Hosted(id.clone(), path.clone())),
+                        _ => None,
+                    }
+                };
+                if let Some(media) = media {
+                    ui.vertical_centered(|ui| self.media.display(ui, media, t, &b.text));
+                } else {
+                    self.linked_image(ui, &b.text, path);
+                }
+            }
+            Kind::Math(display) => {
+                let r = ui
+                    .vertical_centered(|ui| {
+                        self.media
+                            .display(ui, Media::Formula(b.text.clone(), *display), t, &b.text)
+                    })
+                    .inner;
+                if !self.readonly && r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.expression = Some(b.clone())
+                }
+            }
+            Kind::Code(lang) => self.code(ui, i, lang),
+            _ => self.text(ui, i),
+        }
+    }
+    /// Images that are not loaded from disk stay a labelled link instead of a broken frame.
+    fn linked_image(&mut self, ui: &mut Ui, alt: &str, path: &str) {
+        let t = self.t;
+        let web = path.starts_with("https://") || path.starts_with("http://");
+        let label = if alt.is_empty() { path } else { alt };
+        let text = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), ui::sans(13.), t.muted());
+        let (rect, r) = ui.allocate_exact_size(
+            vec2((text.size().x + 46.).min(ui.available_width()), 34.),
+            if web { Sense::click() } else { Sense::hover() },
+        );
+        ui.painter().rect_filled(rect, 8., color(t.code));
+        Icon::Image.paint(
+            ui,
+            Rect::from_center_size(rect.left_center() + vec2(18., 0.), Vec2::splat(16.)),
+            t.muted(),
+            16.,
+        );
+        ui.painter().with_clip_rect(rect.shrink2(vec2(8., 0.))).galley(
+            pos2(rect.left() + 34., rect.center().y - text.size().y * 0.5),
+            text,
+            t.muted(),
+        );
+        if web && r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(path).clicked() {
+            let _ = open::that_detached(path);
+        }
+    }
+    fn code(&mut self, ui: &mut Ui, i: usize, lang: &str) {
+        let b = &self.rows[i];
+        let t = self.t;
+        let diagram = lang.eq_ignore_ascii_case("mermaid");
+        let mut edit = false;
+        let out = Frame::new()
+            .fill(if diagram {
+                Color32::TRANSPARENT
+            } else {
+                color(t.code)
+            })
+            .stroke(if diagram {
+                Stroke::new(1.0_f32, color(t.line))
+            } else {
+                Stroke::NONE
+            })
+            .corner_radius(10)
+            .inner_margin(Margin {
+                left: 17,
+                right: 17,
+                top: 13,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 1.).max(1.));
+                if diagram {
+                    let r = ui
+                        .vertical_centered(|ui| {
+                            self.media
+                                .display(ui, Media::Diagram(b.text.clone()), t, &b.text)
+                        })
+                        .inner;
+                    edit = !self.readonly && r.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                } else {
+                    let code = b.text.trim_end_matches(['\n', '\r']);
+                    let mut layout = self.syntax.job(code, lang, t, (t.size * 0.85).round());
+                    layout.wrap.max_width = ui.available_width();
+                    let r = ui.add(
+                        Label::new(layout)
+                            .selectable(self.readonly)
+                            .sense(Sense::click()),
+                    );
+                    edit = !self.readonly && r.double_clicked();
+                }
+            });
+        // Tools float over the corner so short blocks stay one line tall.
+        let rect = out.response.rect;
+        let id = ui.id().with(("code", i));
+        let copied_at: Option<f64> = ui.data(|d| d.get_temp(id));
+        let now = ui.input(|s| s.time);
+        let copied = copied_at.is_some_and(|at| now - at < 1.4);
+        let near = ui.rect_contains_pointer(rect);
+        let k = ui.ctx().animate_bool_with_time(id, near || copied, 0.12);
+        if !diagram && !lang.is_empty() && k < 1. {
+            ui.painter().text(
+                rect.right_top() + vec2(-13., 9.),
+                Align2::RIGHT_TOP,
+                lang.split([',', ' ', '{']).next().unwrap_or(""),
+                ui::sans(11.5),
+                mix(t.code, t.ink, 0.5).gamma_multiply(1. - k),
+            );
+        }
+        if k > 0. {
+            let mut x = rect.right() - 8.;
+            let mut tool = |ui: &mut Ui, n: u8, icon: Icon, label: &str| {
+                let r = Rect::from_min_size(pos2(x - 28., rect.top() + 6.), vec2(28., 26.));
+                x -= 30.;
+                let response = ui.interact(r, id.with(n), Sense::click());
+                response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+                ui.painter().rect_filled(
+                    r,
+                    7.,
+                    if response.hovered() {
+                        mix(t.code, t.ink, 0.14)
+                    } else {
+                        mix(t.code, t.ink, 0.07)
+                    }
+                    .gamma_multiply(k),
+                );
+                icon.paint(ui, r, color(t.ink).gamma_multiply(k * 0.85), 15.);
+                response.on_hover_text(label).clicked()
+            };
+            if tool(
+                ui,
+                0,
+                if copied { Icon::Check } else { Icon::Copy },
+                if self.et { "Kopeeri" } else { "Copy" },
+            ) {
+                ui.ctx().copy_text(b.text.clone());
+                ui.data_mut(|d| d.insert_temp(id, now));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(1450));
+            }
+            if !self.readonly && tool(ui, 1, Icon::Pencil, if self.et { "Muuda" } else { "Edit" }) {
+                edit = true;
+            }
+        }
+        if edit {
+            self.expression = Some(b.clone());
+        }
+    }
+    fn text(&mut self, ui: &mut Ui, i: usize) {
+        let b = &self.rows[i];
+        let t = self.t;
+        let id = ui.make_persistent_id(("text", i));
+        let align = match b.kind {
+            Kind::Cell {
+                align: Alignment::Center,
+                ..
+            } => Align::Center,
+            Kind::Cell {
+                align: Alignment::Right,
+                ..
+            } => Align::Max,
+            _ => Align::Min,
+        };
+        let finding = !self.state.hits.is_empty();
+        if !self.readonly
+            && (self.state.active == Some(i)
+                || !finding && !b.spans.iter().any(|s| s.mark.math))
+        {
+            let mut text = b.text.clone();
+            if let Some((target, n)) = self.state.focus_caret
+                && target == i
+            {
+                cursor(ui.ctx(), id, n, n);
+                self.state.focus_caret = None
+            }
+            let mut lay = |ui: &Ui, s: &str, w: f32| {
+                let mut j = job(ui.ctx(), b, t, s);
+                j.wrap.max_width = w;
+                ui.fonts(|f| f.layout_job(j))
+            };
+            let out = TextEdit::multiline(&mut text)
+                .id(id)
+                .frame(false)
+                .margin(Vec2::ZERO)
+                .desired_rows(1)
+                .desired_width(f32::INFINITY)
+                .horizontal_align(align)
+                .layouter(&mut lay)
+                .show(ui);
+            decorate(ui.painter(), &out.galley, out.galley_pos);
+            if out.response.changed() {
+                self.change = Some(b.edit(&self.doc.text, &text));
+            }
+            if out.response.has_focus() {
+                self.state.active = Some(i);
+                self.state.edit_id = Some(id);
+            }
+            if out.response.has_focus()
+                && let Some(c) = out.cursor_range
+            {
+                self.state.first_line = c.primary.rcursor.row == 0;
+                self.state.last_line = c.primary.rcursor.row + 1 >= out.galley.rows.len();
+                self.state.at_start = c.is_empty() && c.primary.ccursor.index == 0;
+                let [a, z] = c.sorted_cursors();
+                let a = byte_at(&b.text, a.ccursor.index);
+                let z = byte_at(&b.text, z.ccursor.index);
+                let start = b.location(&self.doc.text, a, false);
+                self.state.caret = start;
+                self.state.selection = if a < z {
+                    Some(start..b.location(&self.doc.text, z, true))
+                } else {
+                    None
+                };
+            }
+            return;
+        }
+        let mut j = job(ui.ctx(), b, t, &b.text);
+        if finding {
+            mark_hits(&mut j, b, &self.state.hits, self.state.hit, t);
+        }
+        // A rendered equation takes the place of its source: two invisible glyphs that cannot be
+        // separated, letter-spaced as wide as the picture (spacing only applies between glyphs).
+        // `map` leads from laid-out characters back to the text.
+        let mut formulas = Vec::new();
+        let mut map: Vec<(usize, usize, bool)> = Vec::new();
+        if b.spans.iter().any(|s| s.mark.math) {
+            let mut text = String::with_capacity(b.text.len());
+            let mut sections = Vec::with_capacity(j.sections.len());
+            let (mut shown, mut original) = (0, 0);
+            for section in &j.sections {
+                let piece = &b.text[section.byte_range.clone()];
+                let n = piece.chars().count();
+                let mut part = section.clone();
+                let start = text.len();
+                let picture = b
+                    .spans
+                    .iter()
+                    .find(|s| s.mark.math && s.shown == section.byte_range)
+                    .and_then(|span| {
+                        match self
+                            .media
+                            .texture(ui, Media::Formula(piece.into(), false), t)
+                        {
+                            Some(Ok((tex, size))) => Some((span, tex, size)),
+                            _ => None,
+                        }
+                    });
+                if let Some((span, tex, size)) = picture {
+                    text.push_str("xx");
+                    part.format.color = Color32::TRANSPARENT;
+                    part.format.background = Color32::TRANSPARENT;
+                    part.format.font_id.size = 0.1;
+                    part.format.extra_letter_spacing = size.x;
+                    part.format.line_height = Some(size.y.max(t.size * t.leading));
+                    part.format.valign = Align::Center;
+                    formulas.push((shown, tex, size, span));
+                    map.push((shown, original, true));
+                    shown += 2;
+                } else {
+                    text.push_str(piece);
+                    map.push((shown, original, false));
+                    shown += n;
+                }
+                original += n;
+                part.byte_range = start..text.len();
+                sections.push(part);
+            }
+            j.text = text;
+            j.sections = sections;
+        }
+        let to_text = |shown: usize| {
+            map.iter()
+                .rev()
+                .find(|(start, ..)| *start <= shown)
+                .map_or(shown, |&(start, original, atom)| {
+                    if atom {
+                        original
+                    } else {
+                        original + shown - start
+                    }
+                })
+        };
+        let space = ui.available_width().max(1.);
+        j.wrap.max_width = space;
+        let gal = ui.fonts(|f| f.layout_job(j));
+        let shift = match align {
+            Align::Center => (space - gal.size().x) * 0.5,
+            Align::Max => space - gal.size().x,
+            _ => 0.,
+        }
+        .max(0.);
+        let (origin, r) = if self.readonly {
+            let r = ui
+                .with_layout(Layout::top_down(align), |ui| {
+                    ui.add(
+                        Label::new(gal.clone())
+                            .selectable(true)
+                            .sense(Sense::click_and_drag()),
+                    )
+                })
+                .inner;
+            (r.rect.min, r)
+        } else {
+            let (rect, r) = ui.allocate_exact_size(
+                vec2(space, gal.size().y.max(t.size)),
+                Sense::click_and_drag(),
+            );
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &b.text));
+            let origin = rect.min + vec2(shift, 0.);
+            ui.painter().galley(origin, Arc::clone(&gal), color(t.ink));
+            (origin, r)
+        };
+        decorate(ui.painter(), &gal, origin);
+        for (shown, tex, size, span) in formulas {
+            let mut n = shown;
+            let Some((x, row)) = gal.rows.iter().find_map(|row| {
+                if let Some(g) = row.glyphs.get(n) {
+                    return Some((g.pos.x, row.rect));
+                }
+                n = n.saturating_sub(row.glyphs.len() + usize::from(row.ends_with_newline));
+                None
+            }) else {
+                continue;
+            };
+            let image_rect = Rect::from_min_size(
+                origin + vec2(x, row.center().y - size.y * 0.5),
+                size,
+            );
+            ui.painter().image(
+                tex,
+                image_rect,
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                Color32::WHITE,
+            );
+            if !self.readonly
+                && r.clicked()
+                && r.interact_pointer_pos()
+                    .is_some_and(|p| image_rect.contains(p))
+            {
+                let mut part = span.clone();
+                part.shown = 0..span.shown.len();
+                self.expression = Some(Block {
+                    kind: Kind::Math(false),
+                    range: span.src.clone(),
+                    text: b.text[span.shown.clone()].into(),
+                    spans: vec![part],
+                    ..Default::default()
+                });
+                return;
+            }
+        }
+        let at = |p: Pos2| to_text(gal.cursor_from_pos(p - origin).ccursor.index);
+        let link_at = |p: Pos2| {
+            let hit = byte_at(&b.text, at(p));
+            b.spans
+                .iter()
+                .find(|s| s.shown.contains(&hit))
+                .and_then(|s| s.mark.link.as_deref())
+                .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        };
+        let follow = self.readonly || ui.input(|s| s.modifiers.command);
+        if r.clicked()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            if let Some(url) = link_at(p).filter(|_| follow) {
+                let _ = open::that_detached(url);
+            } else if !self.readonly {
+                self.state.active = Some(i);
+                self.state.focus_caret = Some((i, at(p)));
+                self.state.selection = None;
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(p) = r.hover_pos() {
+            if let Some(url) = link_at(p).filter(|_| follow) {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                r.on_hover_text(url);
+            } else if !self.readonly {
+                ui.ctx().set_cursor_icon(CursorIcon::Text)
+            }
+        }
+    }
+}
