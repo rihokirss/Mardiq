@@ -392,6 +392,16 @@ impl App {
                     }
                 }
             }
+            ui::hairline(ui, t);
+            ui.horizontal(|ui| {
+                ui.add_space(10.);
+                ui.label(
+                    RichText::new(format!("Mardiq {}", update::VERSION))
+                        .size(12.)
+                        .color(t.faint()),
+                );
+            });
+            ui.add_space(2.);
         });
     }
     pub(super) fn status(&mut self, ctx: &Context, t: &Theme) {
@@ -429,6 +439,16 @@ impl App {
                                 _ => self.tr("Salvestatud", "Saved"),
                             },
                             t.faint(),
+                        ));
+                    }
+                    if let Some(version) = self.updates.ready() {
+                        ui.label(small(
+                            &if self.prefs.et {
+                                format!("Uuendus {version} paigaldatakse sulgemisel")
+                            } else {
+                                format!("Update {version} installs on close")
+                            },
+                            color(t.accent),
                         ));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

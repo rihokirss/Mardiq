@@ -14,6 +14,7 @@ use crate::{
     syntax::{self, Highlighter},
     theme::{Appearance, Placement, Preferences, Theme, color, mix},
     ui::{self, Tone},
+    update::{self, Updates},
 };
 use anyhow::{Result, ensure};
 use eframe::egui::*;
@@ -223,6 +224,7 @@ pub struct App {
     recovery: Option<Draft>,
     draft_due: Option<Instant>,
     drafts: Drafts,
+    updates: Updates,
     words: usize,
     title: String,
     window_look: Option<(Appearance, [u8; 3])>,
@@ -283,6 +285,7 @@ impl App {
             recovery: None,
             draft_due: None,
             drafts: Drafts::new(),
+            updates: Updates::start(ctx.clone()),
             words: 0,
             title: String::new(),
             window_look: None,
@@ -301,6 +304,9 @@ impl App {
             a.return_to_place();
         }
         a.check_draft();
+        if let Some(error) = update::take_error() {
+            a.fail(error);
+        }
         a.capture_setup(ctx);
         a
     }
@@ -1259,6 +1265,13 @@ impl eframe::App for App {
         self.dialogs(ctx, &t);
         self.toast(ctx, &t);
         self.drop_hint(ctx, &t);
+        if let Some(version) = self.updates.news() {
+            self.say(if self.prefs.et {
+                format!("Mardiq {version} paigaldatakse, kui rakenduse sulged")
+            } else {
+                format!("Mardiq {version} will be installed when you close the app")
+            });
+        }
         while let Ok(e) = self.drafts.errors.try_recv() {
             self.fail(e);
         }
@@ -1284,6 +1297,7 @@ impl eframe::App for App {
             self.persist_draft();
         }
         self.drafts.finish();
+        self.updates.install_on_exit();
     }
 }
 

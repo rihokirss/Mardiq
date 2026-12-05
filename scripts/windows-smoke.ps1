@@ -13,6 +13,7 @@ public class MardiqSmokeWindow {
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("Mardiq-smoke-" + [guid]::NewGuid())
 New-Item $testRoot -ItemType Directory | Out-Null
 $env:MARDIQ_DATA_DIR = Join-Path $testRoot "profile"
+$env:MARDIQ_UPDATE='off'
 $file = Join-Path $testRoot "A guide.md"
 $baseline = "# Guide" + [char]13 + [char]10 + [char]13 + [char]10 + "Open [orchard](./fruit.md) today." + [char]13 + [char]10
 $encoding = New-Object Text.UTF8Encoding($true)

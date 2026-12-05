@@ -1,0 +1,57 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          "version=$version" >> $env:GITHUB_OUTPUT
+          New-Item dist -ItemType Directory -Force | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/mardiq.exe dist/mardiq.exe
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path $nsis)) { choco install nsis -y --no-progress; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          & $nsis /V2 "/DVERSION=$version" packaging/mardiq.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mardiq-windows-x64
+          path: |
+            dist/mardiq.exe
+            dist/Mardiq-setup-x64.exe
+          if-no-files-found: error
+      # A version tag is the decision to publish. The tag must match Cargo.toml, because the
+      # signature binds each file to the version the application reports.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          MARDIQ_SIGNING_KEY: ${{ secrets.MARDIQ_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = '${{ steps.package.outputs.version }}'
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag $env:GITHUB_REF_NAME does not match version $version" }
+          if (!$env:MARDIQ_SIGNING_KEY) { throw 'MARDIQ_SIGNING_KEY is not configured' }
+          node scripts/release-sign.mjs $version dist/mardiq.exe dist/Mardiq-setup-x64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release create $env:GITHUB_REF_NAME dist/mardiq.exe dist/mardiq.exe.minisig dist/Mardiq-setup-x64.exe dist/Mardiq-setup-x64.exe.minisig dist/latest.json --title "Mardiq $version" --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

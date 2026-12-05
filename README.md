@@ -27,6 +27,12 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 | F11 / F10 | Focus mode / close |
 | F4 | Edit a writable document opened for viewing |
 
+## Updates
+
+Mardiq looks for a newer release on GitHub a few seconds after it starts and every 12 hours while it runs, at most once in six hours across all windows. A newer **mardiq.exe** is downloaded in the background and checked against the release key built into the application; the status bar then says that it will be installed on close. When the last Mardiq window closes, the file is replaced where it is, for an installed copy and a portable one alike. Unsaved changes keep their normal close confirmation and nothing restarts by itself. Replacing the file needs write access to its folder; if that fails, the next launch says so once and that version is not tried again. Offline machines and failed checks are silent. Set **MARDIQ_UPDATE=off** to disable the check.
+
+To publish a release, set **version** in Cargo.toml, commit, then tag that commit **v<version>** and push the tag. The Windows workflow tests, builds the executable and the installer, signs both and creates the GitHub release with **latest.json**. The signing key is the repository secret **MARDIQ_SIGNING_KEY**; keep a backup outside the repository and never commit it. A signature names the version and file it was made for, so an older build cannot be offered as a newer one. **scripts/release-sign.mjs keygen** creates a new key pair; changing the key means releasing one more version signed with the old key that carries the new public key.
+
 ## SuperCommander
 
 Use a SuperCommander build containing the Mardiq integration. Enable **Open Markdown in Mardiq (F3/F4)** in its settings. Install Mardiq or place the two executables side by side. F3 and F4 open Markdown from file panes and search results in a separate window. Closing it returns to SuperCommander.
@@ -39,7 +45,7 @@ In host mode, SuperCommander starts one child with **--stdio** and supplies one 
 
 On Windows, run **cargo build --locked --release --target x86_64-pc-windows-msvc**. From WSL with the MSVC Rust target, cargo-xwin, LLVM and NSIS installed, run **scripts/build-windows.sh** to create both release artifacts. The Windows build statically links the Visual C++ runtime.
 
-Run **cargo test --locked** for file fidelity, formatting, parser ranges, themes and media rendering. On Windows, **scripts/windows-smoke.ps1 -Executable PATH** checks the native editor with a temporary file. **scripts/windows-performance.ps1 -Executable PATH** measures start-to-captured-frame and input-to-captured-frame latency. Both use a private profile. Mardiq draws only when something changes, so an idle window uses no processor time.
+Run **cargo test --locked** for file fidelity, formatting, parser ranges, themes, media rendering and update verification. On Windows, **scripts/windows-smoke.ps1 -Executable PATH** checks the native editor with a temporary file. **scripts/windows-performance.ps1 -Executable PATH** measures start-to-captured-frame and input-to-captured-frame latency. Both use a private profile. Mardiq draws only when something changes, so an idle window uses no processor time.
 
 Set **MARDIQ_CAPTURE** to a PNG path to save one settled frame and exit; this works on every platform and needs no screen capture tool. **MARDIQ_CAPTURE_STATE** takes a comma-separated list such as **source**, **read**, **gallery**, **specimen**, **focus**, **find=text** or **scroll=600** to choose what the frame shows. The SuperCommander checkout includes **scripts/windows-mardiq-smoke.mjs** for the paired Windows applications.
 

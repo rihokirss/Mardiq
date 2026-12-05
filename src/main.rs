@@ -9,6 +9,7 @@ mod reader;
 mod syntax;
 mod theme;
 mod ui;
+mod update;
 use document::{Args, Document};
 use eframe::egui;
 fn run() -> anyhow::Result<()> {

@@ -1,6 +1,6 @@
 [package]
 name = "mardiq"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Native Markdown reader and editor"
 
@@ -11,6 +11,7 @@ directories = "6"
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
 egui_extras = { version = "0.31.1", features = ["svg", "image"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp"] }
+minisign-verify = "0.3"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 ratex-parser = "0.1.16"
@@ -28,6 +29,7 @@ open = "5"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+sha2 = "0.10"
 
 [profile.release]
 strip = true

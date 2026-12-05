@@ -1,4 +1,7 @@
 Unicode true
+!ifndef VERSION
+  !define VERSION "0.0.0"
+!endif
 !include "MUI2.nsh"
 Name "Mardiq"
 OutFile "../dist/Mardiq-setup-x64.exe"
@@ -43,7 +46,7 @@ Section
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mardiq" "DisplayName" "Mardiq"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mardiq" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mardiq" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mardiq" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mardiq" "DisplayVersion" "${VERSION}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 Section "Uninstall"

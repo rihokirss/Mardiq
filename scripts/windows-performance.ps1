@@ -55,6 +55,7 @@ public class MardiqFrames {
 $root=Join-Path $env:TEMP ("Mardiq-bench-"+[guid]::NewGuid())
 New-Item $root -ItemType Directory|Out-Null
 $env:MARDIQ_DATA_DIR=Join-Path $root "profile"
+$env:MARDIQ_UPDATE='off'
 function Trial($kb,$edit) {
     $file=Join-Path $root "guide-$kb.md"
     $body="# Performance reference document"+[Environment]::NewLine+[Environment]::NewLine
