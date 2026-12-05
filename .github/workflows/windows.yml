@@ -13,7 +13,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -30,8 +30,12 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/release/mardiq.exe dist/mardiq.exe
           $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           if (!(Test-Path $nsis)) { choco install nsis -y --no-progress; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-          & $nsis /V2 "/DVERSION=$version" packaging/mardiq.nsi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The script refers to ../dist, so compile it from its own folder.
+          Push-Location packaging
+          & $nsis /V2 "/DVERSION=$version" mardiq.nsi
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { exit $code }
       - uses: actions/upload-artifact@v4
         with:
           name: Mardiq-windows-x64
