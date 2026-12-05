@@ -35,6 +35,7 @@ pub struct Mark {
     pub math: bool,
     pub note: bool,
     pub link: Option<String>,
+    pub image: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct Span {
@@ -170,7 +171,8 @@ pub fn parse(source: &str) -> Vec<Block> {
             rows.push(row)
         }
     }
-    for (ev, r) in Parser::new_ext(source, opts).into_offset_iter() {
+    let mut events = Parser::new_ext(source, opts).into_offset_iter();
+    while let Some((ev, r)) = events.next() {
         let make = |kind, pre: String| Block {
             kind,
             range: r.clone(),
@@ -292,6 +294,16 @@ pub fn parse(source: &str) -> Vec<Block> {
                 rows.push(make(Kind::Rule, String::new()));
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
+                if let Some(cell) = active
+                    .as_mut()
+                    .filter(|b| matches!(b.kind, Kind::Cell { .. }))
+                {
+                    let mut mark = marks.last().unwrap().clone();
+                    mark.image = Some(dest_url.to_string());
+                    let (alt, range) = image_alt(&mut events, r.start + 2);
+                    cell.push(&alt, range, mark);
+                    continue;
+                }
                 if active.as_ref().is_some_and(|b| !b.text.is_empty()) {
                     flush(&mut active, &mut rows)
                 }
@@ -374,6 +386,42 @@ pub fn parse(source: &str) -> Vec<Block> {
             || b.task.is_some()
     });
     rows
+}
+
+fn image_alt<'a>(
+    events: &mut impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    empty_at: usize,
+) -> (String, Range<usize>) {
+    let mut alt = String::new();
+    let mut range = None::<Range<usize>>;
+    let mut nested = 0;
+    for (event, at) in events {
+        match event {
+            Event::End(_) if nested == 0 => break,
+            Event::Start(_) => {
+                nested += 1;
+                continue;
+            }
+            Event::End(_) => {
+                nested -= 1;
+                continue;
+            }
+            Event::Text(s) | Event::Code(s) | Event::InlineHtml(s) => alt.push_str(&s),
+            Event::InlineMath(s) => {
+                alt.push('$');
+                alt.push_str(&s);
+                alt.push('$');
+            }
+            Event::SoftBreak | Event::HardBreak => alt.push(' '),
+            _ => continue,
+        }
+        if let Some(range) = &mut range {
+            range.end = at.end;
+        } else {
+            range = Some(at);
+        }
+    }
+    (alt, range.unwrap_or(empty_at..empty_at))
 }
 /// Fast path for a literal paragraph or heading. Structural edits use the full parser.
 pub fn update_literal(rows: &mut [Block], ix: usize, old: &str, next: &str) -> bool {
@@ -469,6 +517,38 @@ mod tests {
 #[cfg(test)]
 mod structure_tests {
     use super::*;
+    #[test]
+    fn table_images_keep_cell_boundaries_and_alt_text() {
+        let md = "| A | B |\n| :-: | --: |\n| **Before** ![Õun](apple.png) after | ![](one.png) ![](two.png) |\n\n![Standalone](standalone.png)";
+        let blocks = parse(md);
+        assert_eq!(blocks.len(), 5);
+        let first = &blocks[2];
+        assert_eq!(first.text, "Before Õun after");
+        let image = first.spans.iter().find(|s| s.mark.image.is_some()).unwrap();
+        assert_eq!(image.mark.image.as_deref(), Some("apple.png"));
+        assert_eq!(&md[image.src.clone()], "Õun");
+        assert_eq!(
+            first.edit(md, "Before Õun later"),
+            md.replace("after", "later")
+        );
+        let last = &blocks[3];
+        assert_eq!(
+            last.kind,
+            Kind::Cell {
+                header: false,
+                last: true,
+                align: Alignment::Right
+            }
+        );
+        let paths: Vec<_> = last
+            .spans
+            .iter()
+            .filter_map(|s| s.mark.image.as_deref())
+            .collect();
+        assert_eq!(paths, ["one.png", "two.png"]);
+        assert_eq!(blocks[4].kind, Kind::Image("standalone.png".into()));
+    }
+
     #[test]
     fn quotations_group_and_tables_align() {
         let md = "> one\n>\n> - two\n\n> [!WARNING]\n> three\n\nfour[^n]\n\n| a | b |\n| :-: | --: |\n| c | d |\n\n[^n]: five";

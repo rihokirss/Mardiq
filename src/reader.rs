@@ -209,7 +209,8 @@ fn mark_hits(
         };
         let exact = s.src.len() == s.shown.len();
         let mut k = hits.partition_point(|h| h.end <= s.src.start);
-        while !s.mark.math && k < hits.len() && hits[k].start < s.src.end {
+        while !s.mark.math && s.mark.image.is_none() && k < hits.len() && hits[k].start < s.src.end
+        {
             let (lo, hi) = if exact {
                 (
                     s.shown.start + hits[k].start.max(s.src.start) - s.src.start,
@@ -620,7 +621,19 @@ impl Page<'_> {
         let mut column = 0;
         for b in &self.rows[start..end] {
             if column < longest.len() {
-                longest[column] = longest[column].max(b.text.chars().count());
+                let length = b
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        // Budget room for a thumbnail independently of the length of its alt text.
+                        if span.mark.image.is_some() {
+                            22
+                        } else {
+                            b.text[span.shown.clone()].chars().count()
+                        }
+                    })
+                    .sum();
+                longest[column] = longest[column].max(length);
             }
             column = if matches!(b.kind, Kind::Cell { last: true, .. }) {
                 0
@@ -652,17 +665,18 @@ impl Page<'_> {
             ui.spacing_mut().item_spacing.x = 0.;
             for ix in i..end {
                 let w = (width * weights.get(ix - i).copied().unwrap_or(9.) / total).floor();
+                let padding = (w * 0.2).min(13.) as i8;
                 ui.allocate_ui_with_layout(vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(w);
                     Frame::new()
                         .inner_margin(Margin {
-                            left: 13,
-                            right: 13,
+                            left: padding,
+                            right: padding,
                             top: 7 + sag,
                             bottom: 8 - sag,
                         })
                         .show(ui, |ui| {
-                            ui.set_width((w - 26.).max(24.));
+                            ui.set_width((w - 2. * f32::from(padding)).max(1.));
                             self.text(ui, ix);
                         });
                 });
@@ -907,20 +921,7 @@ impl Page<'_> {
                 );
             }
             Kind::Image(path) => {
-                let media = if self.specimen && path == "mardiq-mark.svg" {
-                    Some(Media::Specimen)
-                } else if path.contains("://") {
-                    None
-                } else {
-                    match &self.doc.origin {
-                        Origin::File(p) => {
-                            p.parent().map(|dir| Media::File(dir.join(decode(path))))
-                        }
-                        Origin::Host { id, .. } => Some(Media::Hosted(id.clone(), path.clone())),
-                        _ => None,
-                    }
-                };
-                if let Some(media) = media {
+                if let Some(media) = self.image_media(path) {
                     ui.vertical_centered(|ui| self.media.display(ui, media, t, &b.text));
                 } else {
                     self.linked_image(ui, &b.text, path);
@@ -939,6 +940,19 @@ impl Page<'_> {
             }
             Kind::Code(lang) => self.code(ui, i, lang),
             _ => self.text(ui, i),
+        }
+    }
+    fn image_media(&self, path: &str) -> Option<Media> {
+        if self.specimen && path == "mardiq-mark.svg" {
+            return Some(Media::Specimen);
+        }
+        if path.contains("://") {
+            return None;
+        }
+        match &self.doc.origin {
+            Origin::File(p) => p.parent().map(|dir| Media::File(dir.join(decode(path)))),
+            Origin::Host { id, .. } => Some(Media::Hosted(id.clone(), path.to_owned())),
+            _ => None,
         }
     }
     /// Images that are not loaded from disk stay a labelled link instead of a broken frame.
@@ -1092,9 +1106,11 @@ impl Page<'_> {
             _ => Align::Min,
         };
         let finding = !self.state.hits.is_empty();
-        if !self.readonly
-            && (self.state.active == Some(i) || !finding && !b.spans.iter().any(|s| s.mark.math))
-        {
+        let has_media = b
+            .spans
+            .iter()
+            .any(|s| s.mark.math || s.mark.image.is_some());
+        if !self.readonly && (self.state.active == Some(i) || !finding && !has_media) {
             let mut text = b.text.clone();
             if let Some((target, n)) = self.state.focus_caret
                 && target == i
@@ -1147,42 +1163,50 @@ impl Page<'_> {
         if finding {
             mark_hits(&mut j, b, &self.state.hits, self.state.hit, t);
         }
-        // A rendered equation takes the place of its source: two invisible glyphs that cannot be
-        // separated, letter-spaced as wide as the picture (spacing only applies between glyphs).
-        // `map` leads from laid-out characters back to the text.
-        let mut formulas = Vec::new();
+        // Reserve room for each inline picture using two invisible, letter-spaced glyphs.
+        // `map` leads from laid-out characters back to the original text.
+        let space = ui.available_width().max(1.);
+        let mut pictures = Vec::new();
         let mut map: Vec<(usize, usize, bool)> = Vec::new();
-        if b.spans.iter().any(|s| s.mark.math) {
+        if has_media {
             let mut text = String::with_capacity(b.text.len());
             let mut sections = Vec::with_capacity(j.sections.len());
+            let mut media_spans = b
+                .spans
+                .iter()
+                .filter(|s| s.mark.math || s.mark.image.is_some())
+                .peekable();
             let (mut shown, mut original) = (0, 0);
             for section in &j.sections {
                 let piece = &b.text[section.byte_range.clone()];
                 let n = piece.chars().count();
                 let mut part = section.clone();
                 let start = text.len();
-                let picture = b
-                    .spans
-                    .iter()
-                    .find(|s| s.mark.math && s.shown == section.byte_range)
+                let picture = media_spans
+                    .next_if(|s| s.shown == section.byte_range)
                     .and_then(|span| {
-                        match self
-                            .media
-                            .texture(ui, Media::Formula(piece.into(), false), t)
-                        {
-                            Some(Ok((tex, size))) => Some((span, tex, size)),
-                            _ => None,
+                        let media = if let Some(path) = &span.mark.image {
+                            self.image_media(path)?
+                        } else {
+                            Media::Formula(piece.into(), false)
+                        };
+                        let (tex, mut size) = self.media.texture(ui, media, t)?.ok()?;
+                        if span.mark.image.is_some() {
+                            size *= ((space - 1.).max(1.) / size.x).min(1.);
                         }
+                        Some((span, tex, size))
                     });
                 if let Some((span, tex, size)) = picture {
                     text.push_str("xx");
                     part.format.color = Color32::TRANSPARENT;
                     part.format.background = Color32::TRANSPARENT;
+                    part.format.underline = Stroke::NONE;
+                    part.format.strikethrough = Stroke::NONE;
                     part.format.font_id.size = 0.1;
                     part.format.extra_letter_spacing = size.x;
                     part.format.line_height = Some(size.y.max(t.size * t.leading));
                     part.format.valign = Align::Center;
-                    formulas.push((shown, tex, size, span));
+                    pictures.push((shown, tex, size, span));
                     map.push((shown, original, true));
                     shown += 2;
                 } else {
@@ -1194,6 +1218,7 @@ impl Page<'_> {
                 part.byte_range = start..text.len();
                 sections.push(part);
             }
+            map.push((shown, original, false));
             j.text = text;
             j.sections = sections;
         }
@@ -1209,7 +1234,6 @@ impl Page<'_> {
                 },
             )
         };
-        let space = ui.available_width().max(1.);
         j.wrap.max_width = space;
         let gal = ui.fonts(|f| f.layout_job(j));
         let shift = match align {
@@ -1240,7 +1264,10 @@ impl Page<'_> {
             (origin, r)
         };
         decorate(ui.painter(), &gal, origin);
-        for (shown, tex, size, span) in formulas {
+        if self.readonly && b.spans.iter().any(|s| s.mark.image.is_some()) {
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &b.text));
+        }
+        for (shown, tex, size, span) in pictures {
             let mut n = shown;
             let Some((x, row)) = gal.rows.iter().find_map(|row| {
                 if let Some(g) = row.glyphs.get(n) {
@@ -1259,7 +1286,8 @@ impl Page<'_> {
                 Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
                 Color32::WHITE,
             );
-            if !self.readonly
+            if span.mark.math
+                && !self.readonly
                 && r.clicked()
                 && r.interact_pointer_pos()
                     .is_some_and(|p| image_rect.contains(p))
@@ -1282,7 +1310,7 @@ impl Page<'_> {
             b.spans
                 .iter()
                 .find(|s| s.shown.contains(&hit))
-                .and_then(|s| s.mark.link.as_deref())
+                .and_then(|s| s.mark.link.as_deref().or(s.mark.image.as_deref()))
                 .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
         };
         let follow = self.readonly || ui.input(|s| s.modifiers.command);
