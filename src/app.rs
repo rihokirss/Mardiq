@@ -26,6 +26,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+const MIN_ZOOM: f32 = 0.7;
+const MAX_ZOOM: f32 = 2.;
+const ZOOM_STEP: f32 = 0.1;
+
+fn set_zoom(ctx: &Context, zoom: f32) {
+    ctx.set_zoom_factor(zoom.clamp(MIN_ZOOM, MAX_ZOOM));
+}
+
+fn zoom_input(ctx: &Context) {
+    use gui_zoom::kb_shortcuts::*;
+
+    let current = ctx.zoom_factor();
+    let zoom = ctx.input_mut(|input| {
+        if input.consume_shortcut(&ZOOM_RESET) {
+            return 1.;
+        }
+        let zoom = current * input.zoom_delta();
+        let step = if input.consume_shortcut(&ZOOM_IN) || input.consume_shortcut(&ZOOM_IN_SECONDARY)
+        {
+            ZOOM_STEP
+        } else if input.consume_shortcut(&ZOOM_OUT) {
+            -ZOOM_STEP
+        } else {
+            0.
+        };
+        zoom + step
+    });
+    set_zoom(ctx, zoom);
+}
+
 pub fn handbook(et: bool) -> Document {
     if et {
         Document::new(
@@ -229,7 +259,7 @@ pub struct App {
     title: String,
     window_look: Option<(Appearance, [u8; 3])>,
     scrolled: bool,
-    window_due: Option<Instant>,
+    view_save_due: Option<Instant>,
     assistive_paused: bool,
     capture: Option<Capture>,
 }
@@ -242,7 +272,8 @@ impl App {
     ) -> Self {
         let ctx = &cc.egui_ctx;
         ui::fonts(ctx);
-        ctx.set_zoom_factor(prefs.zoom.clamp(0.75, 2.));
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        set_zoom(ctx, prefs.zoom);
         egui_extras::install_image_loaders(ctx);
         syntax::warm(ctx.clone());
         let dark = prefs.appearance.dark(ctx);
@@ -290,7 +321,7 @@ impl App {
             title: String::new(),
             window_look: None,
             scrolled: false,
-            window_due: None,
+            view_save_due: None,
             assistive_paused: false,
             capture: None,
             doc,
@@ -466,7 +497,7 @@ impl App {
             self.go(at, false, Jump::Top);
         }
     }
-    /// Remember the window's size, position and maximized state shortly after they settle.
+    /// Remember window placement and zoom shortly after they settle.
     fn track_window(&mut self, ctx: &Context) {
         let (outer, inner, maximized, hidden) = ctx.input(|i| {
             let v = i.viewport();
@@ -493,12 +524,12 @@ impl App {
             }
             if self.prefs.window != Some(next) {
                 self.prefs.window = Some(next);
-                self.window_due = Some(Instant::now() + Duration::from_millis(700));
+                self.view_save_due = Some(Instant::now() + Duration::from_millis(700));
             }
         }
-        if let Some(due) = self.window_due {
+        if let Some(due) = self.view_save_due {
             if due <= Instant::now() {
-                self.window_due = None;
+                self.view_save_due = None;
                 self.keep_place();
                 let _ = self.prefs.save();
             } else {
@@ -1224,6 +1255,7 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        zoom_input(ctx);
         let dark = self.prefs.appearance.dark(ctx);
         if dark != self.dark {
             self.dark = dark;
@@ -1234,6 +1266,21 @@ impl eframe::App for App {
         self.drops(ctx);
         self.reparse();
         self.refresh_hits();
+        let zoom = ctx.zoom_factor();
+        if zoom != self.prefs.zoom {
+            self.prefs.zoom = zoom;
+            self.view_save_due = Some(Instant::now() + Duration::from_millis(700));
+            self.reading.heights.clear();
+            self.sample_state.heights.clear();
+            let reading = if self.sample {
+                &mut self.sample_state
+            } else {
+                &mut self.reading
+            };
+            if reading.first > 0 && reading.jump.is_none() {
+                reading.go(reading.first, Jump::Top);
+            }
+        }
         let t = self.look().clone();
         if self.applied.as_ref() != Some(&t) {
             if self.applied.is_some() && self.reading.jump.is_none() {
@@ -1281,12 +1328,6 @@ impl eframe::App for App {
             } else {
                 ctx.request_repaint_after(due - Instant::now());
             }
-        }
-        // Ctrl +/−/0 zoom is handled by egui; remember where it ended up.
-        let zoom = ctx.zoom_factor();
-        if (zoom - self.prefs.zoom).abs() > 0.001 {
-            self.prefs.zoom = zoom;
-            self.prefs_save();
         }
         self.capture(ctx);
     }

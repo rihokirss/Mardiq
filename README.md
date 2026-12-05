@@ -4,11 +4,11 @@ Mardiq is a native Rust Markdown reader and editor for Windows 11 x64. Open a Ma
 
 ## Run
 
-Open the portable executable in **dist/mardiq.exe**, or run **dist/Mardiq-setup-x64.exe** to register .md and .markdown. The finish page opens Mardiq in Windows Default apps so you can select the file types for double-click opening. Starting without a file opens an editable handbook. Drop a Markdown file on the window to open it. The window reopens at the size and position where it was closed, and each file reopens at the place where it was last read. The three-dot menu contains New document, recent files, Save a copy, zoom and language.
+Open the portable executable in **dist/mardiq.exe**, or run **dist/Mardiq-setup-x64.exe** to register .md and .markdown. The finish page opens Mardiq in Windows Default apps so you can select the file types for double-click opening. Starting without a file opens an editable handbook. Drop a Markdown file on the window to open it. The window reopens at the size and position where it was closed, and each file reopens at the place where it was last read. The three-dot menu contains New document, recent files, Save a copy and language.
 
 One bar holds the document name, the Document/Source switch, Save, reading view, find, focus and reading styles. Reading view hides the formatting ribbon and ignores typing; **Edit** or F4 returns to editing. Find is case-insensitive, marks every match in both views and steps through them with Enter and Shift+Enter.
 
-The appearance switch in the status bar offers System, Light and Dark. Each mode remembers its own reading style. The window title bar, menus, dialogs, code colours, diagrams and the document follow the active palette.
+Use the **−** and **+** buttons in the status bar or hold Ctrl while scrolling to zoom. Click the percentage to reset to 100%. Mardiq remembers your zoom level. The appearance switch offers System, Light and Dark. Each mode remembers its own reading style. The window title bar, menus, dialogs, code colours, diagrams and the document follow the active palette.
 
 The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, strikethrough, inline code, links, lists, quotations, tables, images, footnotes, callouts, equations and Mermaid diagrams. Click a formula or diagram to edit its source beside the preview. In Reading styles, duplicate a preset to customize it, or import/export a versioned theme file.
 
@@ -20,6 +20,7 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 | Ctrl+B / Ctrl+I / Ctrl+K | Bold / italic / link |
 | Ctrl+Alt+0 through 6 | Paragraph or heading level |
 | Ctrl+E | Switch between reading and editing |
+| Ctrl+plus / Ctrl+minus / Ctrl+0 | Zoom in / out / reset |
 | Ctrl+F | Find in the document |
 | Enter / Shift+Enter, F3 / Shift+F3 | Next / previous match |
 | Backspace at the start of a paragraph | Join it to the paragraph above |

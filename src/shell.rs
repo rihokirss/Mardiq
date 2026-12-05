@@ -1,6 +1,54 @@
 //! The frame around the page: top bar, outline, status line, find, messages and dialogs.
 use super::*;
 
+fn zoom_controls(ui: &mut Ui, t: &Theme, et: bool) {
+    let tr = |a, b| if et { a } else { b };
+    let zoom = ui.ctx().zoom_factor();
+    ui.allocate_ui_with_layout(
+        vec2(116., 30.),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            let out = ui
+                .add_enabled_ui(zoom > MIN_ZOOM, |ui| {
+                    ui::icon_button(
+                        ui,
+                        t,
+                        Icon::Minus,
+                        tr("Vähenda  ·  Ctrl+−", "Zoom out  ·  Ctrl+−"),
+                        false,
+                    )
+                })
+                .inner;
+            let pct = format!("{:.0}%", zoom * 100.);
+            let reset = ui
+                .add_sized(
+                    [48., 26.],
+                    Button::new(RichText::new(pct).size(12.).color(t.muted())).frame(false),
+                )
+                .on_hover_text(tr("Taasta 100%  ·  Ctrl+0", "Reset to 100%  ·  Ctrl+0"));
+            let plus = ui
+                .add_enabled_ui(zoom < MAX_ZOOM, |ui| {
+                    ui::icon_button(
+                        ui,
+                        t,
+                        Icon::Plus,
+                        tr("Suurenda  ·  Ctrl++", "Zoom in  ·  Ctrl++"),
+                        false,
+                    )
+                })
+                .inner;
+            if out.clicked() {
+                set_zoom(ui.ctx(), zoom - ZOOM_STEP);
+            } else if reset.clicked() {
+                set_zoom(ui.ctx(), 1.);
+            } else if plus.clicked() {
+                set_zoom(ui.ctx(), zoom + ZOOM_STEP);
+            }
+        },
+    );
+}
+
 pub(super) fn modal<R>(
     ctx: &Context,
     t: &Theme,
@@ -326,40 +374,6 @@ impl App {
             }
             ui::hairline(ui, t);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                ui.add_space(10.);
-                ui.label(l("Suurendus", "Zoom"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let zoom = ctx.zoom_factor();
-                    let mut next = zoom;
-                    if ui::icon_button(ui, t, Icon::Plus, l("Suurenda", "Zoom in"), false).clicked()
-                    {
-                        next = zoom + 0.1;
-                    }
-                    let pct = format!("{}%", (zoom * 100.).round());
-                    let (rect, r) = ui.allocate_exact_size(vec2(48., 30.), Sense::click());
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        pct,
-                        ui::sans(13.),
-                        if r.hovered() { color(t.ink) } else { t.muted() },
-                    );
-                    if r.on_hover_text(l("Taasta 100%", "Reset to 100%")).clicked() {
-                        next = 1.;
-                    }
-                    if ui::icon_button(ui, t, Icon::Minus, l("Vähenda", "Zoom out"), false)
-                        .clicked()
-                    {
-                        next = zoom - 0.1;
-                    }
-                    let next = ((next * 10.).round() / 10.).clamp(0.7, 2.);
-                    if next != zoom {
-                        ctx.set_zoom_factor(next);
-                    }
-                });
-            });
-            ui.horizontal(|ui| {
                 ui.add_space(10.);
                 ui.label(l("Keel", "Language"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -417,87 +431,68 @@ impl App {
                     .inner_margin(Margin::symmetric(16, 0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let width = ui.available_width();
                     ui.spacing_mut().item_spacing.x = 14.;
                     let small = |s: &str, c: Color32| RichText::new(s).size(12.).color(c);
-                    if self.doc.dirty() {
-                        let label = ui.label(small(
-                            self.tr("    Salvestamata muudatused", "    Unsaved changes"),
-                            color(t.ink),
-                        ));
-                        ui.painter().circle_filled(
-                            label.rect.left_center() + vec2(4., 1.),
-                            3.,
-                            color(t.accent),
-                        );
-                    } else {
-                        ui.label(small(
-                            match (&self.doc.origin, self.doc.writable(), self.read_only) {
-                                (_, false, _) => self.tr("Kirjutuskaitstud", "Read-only"),
-                                (_, _, true) => self.tr("Lugemisvaade", "Reading view"),
-                                (Origin::New, ..) => self.tr("Uus dokument", "New document"),
-                                _ => self.tr("Salvestatud", "Saved"),
-                            },
-                            t.faint(),
-                        ));
-                    }
-                    if let Some(version) = self.updates.ready() {
-                        ui.label(small(
-                            &if self.prefs.et {
-                                format!("Uuendus {version} paigaldatakse sulgemisel")
-                            } else {
-                                format!("Update {version} installs on close")
-                            },
-                            color(t.accent),
-                        ));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let et = self.prefs.et;
-                        ui.spacing_mut().item_spacing.x = 1.;
-                        for (mode, icon, name) in [
-                            (
-                                Appearance::Dark,
-                                Icon::Moon,
-                                if et { "Tume" } else { "Dark" },
-                            ),
-                            (
-                                Appearance::Light,
-                                Icon::Sun,
-                                if et { "Hele" } else { "Light" },
-                            ),
-                            (
-                                Appearance::System,
-                                Icon::Monitor,
-                                if et {
-                                    "Süsteemi järgi"
-                                } else {
-                                    "Follow system"
-                                },
-                            ),
-                        ] {
-                            let on = self.prefs.appearance == mode;
-                            let (rect, r) = ui.allocate_exact_size(vec2(26., 22.), Sense::click());
-                            r.widget_info(|| {
-                                WidgetInfo::selected(WidgetType::RadioButton, true, on, name)
-                            });
-                            if on || r.hovered() {
-                                ui.painter().rect_filled(
+                    zoom_controls(ui, t, self.prefs.et);
+                    ui.allocate_ui_with_layout(
+                        vec2(80., 22.),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            let et = self.prefs.et;
+                            ui.spacing_mut().item_spacing.x = 1.;
+                            for (mode, icon, name) in [
+                                (
+                                    Appearance::Dark,
+                                    Icon::Moon,
+                                    if et { "Tume" } else { "Dark" },
+                                ),
+                                (
+                                    Appearance::Light,
+                                    Icon::Sun,
+                                    if et { "Hele" } else { "Light" },
+                                ),
+                                (
+                                    Appearance::System,
+                                    Icon::Monitor,
+                                    if et {
+                                        "Süsteemi järgi"
+                                    } else {
+                                        "Follow system"
+                                    },
+                                ),
+                            ] {
+                                let on = self.prefs.appearance == mode;
+                                let (rect, r) =
+                                    ui.allocate_exact_size(vec2(26., 22.), Sense::click());
+                                r.widget_info(|| {
+                                    WidgetInfo::selected(WidgetType::RadioButton, true, on, name)
+                                });
+                                if on || r.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        6.,
+                                        if on { t.wash() } else { t.hover() },
+                                    );
+                                }
+                                icon.paint(
+                                    ui,
                                     rect,
-                                    6.,
-                                    if on { t.wash() } else { t.hover() },
+                                    if on { color(t.accent) } else { t.muted() },
+                                    14.,
                                 );
+                                if r.on_hover_text(name).clicked() && !on {
+                                    self.prefs.appearance = mode;
+                                    self.dark = mode.dark(ctx);
+                                    self.theme = self.prefs.for_doc(&self.doc.key(), self.dark);
+                                    self.style_edit = None;
+                                    self.prefs_save();
+                                }
                             }
-                            icon.paint(ui, rect, if on { color(t.accent) } else { t.muted() }, 14.);
-                            if r.on_hover_text(name).clicked() && !on {
-                                self.prefs.appearance = mode;
-                                self.dark = mode.dark(ctx);
-                                self.theme = self.prefs.for_doc(&self.doc.key(), self.dark);
-                                self.style_edit = None;
-                                self.prefs_save();
-                            }
-                        }
-                        ui.spacing_mut().item_spacing.x = 14.;
-                        ui.add_space(10.);
+                        },
+                    );
+                    if width >= 480. {
                         let style =
                             ui.add(Label::new(small(&t.name, t.muted())).sense(Sense::click()));
                         if style
@@ -507,6 +502,8 @@ impl App {
                         {
                             self.gallery = !self.gallery;
                         }
+                    }
+                    if width >= 760. {
                         let minutes = self.words.div_ceil(230).max(1);
                         ui.label(small(
                             &format!("{minutes} min {}", self.tr("lugemist", "read")),
@@ -516,6 +513,50 @@ impl App {
                             &format!("{} {}", self.words, self.tr("sõna", "words")),
                             t.faint(),
                         ));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if self.doc.dirty() {
+                            let label = ui.add(
+                                Label::new(small(
+                                    self.tr("    Salvestamata muudatused", "    Unsaved changes"),
+                                    color(t.ink),
+                                ))
+                                .truncate(),
+                            );
+                            ui.painter().circle_filled(
+                                label.rect.left_center() + vec2(4., 1.),
+                                3.,
+                                color(t.accent),
+                            );
+                        } else {
+                            ui.add(
+                                Label::new(small(
+                                    match (&self.doc.origin, self.doc.writable(), self.read_only) {
+                                        (_, false, _) => self.tr("Kirjutuskaitstud", "Read-only"),
+                                        (_, _, true) => self.tr("Lugemisvaade", "Reading view"),
+                                        (Origin::New, ..) => {
+                                            self.tr("Uus dokument", "New document")
+                                        }
+                                        _ => self.tr("Salvestatud", "Saved"),
+                                    },
+                                    t.faint(),
+                                ))
+                                .truncate(),
+                            );
+                        }
+                        if let Some(version) = self.updates.ready() {
+                            ui.add(
+                                Label::new(small(
+                                    &if self.prefs.et {
+                                        format!("Uuendus {version} paigaldatakse sulgemisel")
+                                    } else {
+                                        format!("Update {version} installs on close")
+                                    },
+                                    color(t.accent),
+                                ))
+                                .truncate(),
+                            );
+                        }
                     });
                 });
             });
