@@ -90,22 +90,22 @@ pub(super) fn actions(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 impl App {
     fn narrow(ctx: &Context) -> bool {
-        ctx.screen_rect().width() < 810.
+        ctx.content_rect().width() < 810.
     }
-    pub(super) fn bar(&mut self, ctx: &Context, t: &Theme) {
+    pub(super) fn bar(&mut self, root: &mut Ui, ctx: &Context, t: &Theme) {
         if self.focus {
             return;
         }
-        let compact = ctx.screen_rect().width() < 900.;
-        TopBottomPanel::top("bar")
-            .exact_height(46.)
+        let compact = ctx.content_rect().width() < 900.;
+        Panel::top("bar")
+            .exact_size(46.)
             .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(color(t.paper))
                     .inner_margin(Margin::symmetric(10, 0)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 let bar = ui.max_rect();
                 let half = if compact { 46. } else { 132. };
                 ui.horizontal_centered(|ui| {
@@ -145,7 +145,7 @@ impl App {
                             color(t.ink),
                         );
                         job.wrap = text::TextWrapping::truncate_at_width(room - 14.);
-                        let name = ui.fonts(|f| f.layout_job(job));
+                        let name = ui.fonts_mut(|f| f.layout_job(job));
                         let (rect, r) =
                             ui.allocate_exact_size(vec2(name.size().x + 14., 30.), Sense::hover());
                         ui.painter().galley(
@@ -293,14 +293,14 @@ impl App {
         let id = Id::new("app-menu");
         let more = ui::icon_button(ui, t, Icon::Ellipsis, self.tr("Menüü", "Menu"), false);
         if more.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(id));
+            Popup::toggle_id(ctx, id);
         }
         let et = self.prefs.et;
         let l = |a: &'static str, b: &'static str| if et { a } else { b };
-        ui::popup(ui, t, id, &more, |ui| {
+        ui::popup(t, id, &more, |ui| {
             ui.set_width(264.);
             ui.spacing_mut().item_spacing.y = 1.;
-            let close = |ui: &mut Ui| ui.memory_mut(|m| m.close_popup());
+            let close = |ui: &mut Ui| Popup::close_id(ui.ctx(), id);
             if ui::menu_item(
                 ui,
                 t,
@@ -343,9 +343,13 @@ impl App {
                     }
                     let row = Rect::from_min_size(top, vec2(ui.min_rect().width(), 30.));
                     if ui.rect_contains_pointer(row) {
-                        show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), Id::new(&path), |ui| {
-                            ui.label(&path)
-                        });
+                        Tooltip::always_open(
+                            ctx.clone(),
+                            ui.layer_id(),
+                            Id::new(&path),
+                            PopupAnchor::Pointer,
+                        )
+                        .show(|ui| ui.label(&path));
                     }
                 }
             }
@@ -418,19 +422,19 @@ impl App {
             ui.add_space(2.);
         });
     }
-    pub(super) fn status(&mut self, ctx: &Context, t: &Theme) {
+    pub(super) fn status(&mut self, root: &mut Ui, t: &Theme) {
         if self.focus {
             return;
         }
-        TopBottomPanel::bottom("status")
-            .exact_height(30.)
+        Panel::bottom("status")
+            .exact_size(30.)
             .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(color(t.paper))
                     .inner_margin(Margin::symmetric(16, 0)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let width = ui.available_width();
                     ui.spacing_mut().item_spacing.x = 14.;
@@ -484,7 +488,7 @@ impl App {
                                 );
                                 if r.on_hover_text(name).clicked() && !on {
                                     self.prefs.appearance = mode;
-                                    self.dark = mode.dark(ctx);
+                                    self.dark = mode.dark(ui.ctx());
                                     self.theme = self.prefs.for_doc(&self.doc.key(), self.dark);
                                     self.style_edit = None;
                                     self.prefs_save();
@@ -561,19 +565,19 @@ impl App {
                 });
             });
     }
-    pub(super) fn side(&mut self, ctx: &Context, t: &Theme) {
+    pub(super) fn side(&mut self, root: &mut Ui, ctx: &Context, t: &Theme) {
         let open = !self.focus
             && if Self::narrow(ctx) {
                 self.compact_outline
             } else {
                 self.prefs.outline
             }
-            && (!self.gallery || ctx.screen_rect().width() > 1150.);
+            && (!self.gallery || ctx.content_rect().width() > 1150.);
         let mut target = None;
-        SidePanel::left("outline")
+        Panel::left("outline")
             .resizable(true)
-            .default_width(236.)
-            .width_range(190.0..=380.0)
+            .default_size(236.)
+            .size_range(190.0..=380.0)
             .show_separator_line(false)
             .frame(Frame::new().fill(t.surface()).inner_margin(Margin {
                 left: 8,
@@ -581,7 +585,7 @@ impl App {
                 top: 14,
                 bottom: 8,
             }))
-            .show_animated(ctx, open, |ui| {
+            .show_animated_inside(root, open, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(10.);
                     ui::caption(ui, t, self.tr("Sisukord", "Outline"));
@@ -654,7 +658,7 @@ impl App {
                                 ink,
                             );
                             job.wrap = text::TextWrapping::truncate_at_width(rect.width() - x - 8.);
-                            let text = ui.fonts(|f| f.layout_job(job));
+                            let text = ui.fonts_mut(|f| f.layout_job(job));
                             ui.painter().galley(
                                 pos2(rect.left() + x, rect.center().y - text.size().y * 0.5),
                                 text,
@@ -668,10 +672,10 @@ impl App {
             self.go(at, false, Jump::Top);
         }
     }
-    pub(super) fn page(&mut self, ctx: &Context, t: &Theme) {
+    pub(super) fn page(&mut self, root: &mut Ui, ctx: &Context, t: &Theme) {
         CentralPanel::default()
             .frame(Frame::new().fill(color(t.paper)))
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 let area = ui.max_rect();
                 let width = ui.available_width();
                 let column = (width - 44.).min(t.width).max(180.);
@@ -741,7 +745,7 @@ impl App {
                             let r = ui.add(
                                 TextEdit::singleline(&mut self.query)
                                     .id(Id::new("document-find"))
-                                    .frame(false)
+                                    .frame(Frame::NONE)
                                     .desired_width(190.)
                                     .hint_text(RichText::new(hint).color(t.faint())),
                             );
@@ -876,7 +880,7 @@ impl App {
         if ctx.input(|i| i.raw.hovered_files.is_empty()) {
             return;
         }
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("drop")));
         p.rect_filled(screen, 0., color(t.paper).gamma_multiply(0.86));
         p.rect(
@@ -994,7 +998,7 @@ impl App {
         self.insert_dialogs(ctx, t);
         if let Some(mut e) = self.expression.take() {
             let mut keep = true;
-            let width = (ctx.screen_rect().width() - 120.).clamp(420., 880.);
+            let width = (ctx.content_rect().width() - 120.).clamp(420., 880.);
             modal(ctx, t, "expression", width, |ui| {
                 let b = &e.block;
                 title(
@@ -1025,7 +1029,7 @@ impl App {
                                 ui.add(
                                     TextEdit::multiline(text)
                                         .code_editor()
-                                        .frame(false)
+                                        .frame(Frame::NONE)
                                         .desired_rows(10)
                                         .desired_width(f32::INFINITY),
                                 );

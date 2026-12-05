@@ -107,7 +107,7 @@ pub fn fonts(ctx: &Context) {
 /// Derive every menu, dialog and control colour from the reading style.
 pub fn apply(ctx: &Context, t: &Theme) {
     let dark = t.dark();
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     let mut v = if dark {
         Visuals::dark()
     } else {
@@ -173,6 +173,10 @@ pub fn apply(ctx: &Context, t: &Theme) {
         bar_width: 8.,
         bar_inner_margin: 3.,
         bar_outer_margin: 2.,
+        fade: style::ScrollFadeStyle {
+            strength: 0.,
+            ..Default::default()
+        },
         ..style::ScrollStyle::floating()
     };
     style.interaction.selectable_labels = false;
@@ -447,7 +451,7 @@ pub fn menu_item(
     let space = rect.right() - x - if hint.is_empty() && !on { 10. } else { 64. };
     let mut job = text::LayoutJob::simple_singleline(name.into(), sans(13.5), ink);
     job.wrap = text::TextWrapping::truncate_at_width(space.max(40.));
-    let text = ui.fonts(|f| f.layout_job(job));
+    let text = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter()
         .galley(pos2(x, rect.center().y - text.size().y * 0.5), text, ink);
     if on {
@@ -496,21 +500,14 @@ pub fn popup_frame(t: &Theme) -> Frame {
         })
 }
 /// Menu that hangs from the right edge of the control that opened it.
-pub fn popup(ui: &Ui, t: &Theme, id: Id, anchor: &Response, add: impl FnOnce(&mut Ui)) {
-    if !ui.memory(|m| m.is_popup_open(id)) {
-        return;
-    }
-    let shown = Area::new(id)
-        .kind(UiKind::Popup)
-        .order(Order::Foreground)
-        .pivot(Align2::RIGHT_TOP)
-        .fixed_pos(anchor.rect.right_bottom() + vec2(0., 6.))
-        .show(ui.ctx(), |ui| {
-            popup_frame(t).inner_margin(6).show(ui, |ui| {
-                ui.with_layout(Layout::top_down_justified(Align::LEFT), add);
-            });
-        });
-    if shown.response.clicked_elsewhere() && !anchor.clicked() {
-        ui.memory_mut(|m| m.close_popup());
-    }
+pub fn popup(t: &Theme, id: Id, anchor: &Response, add: impl FnOnce(&mut Ui)) {
+    Popup::from_response(anchor)
+        .id(id)
+        .open_memory(None)
+        .align(RectAlign::BOTTOM_END)
+        .gap(6.)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(popup_frame(t).inner_margin(6))
+        .layout(Layout::top_down_justified(Align::LEFT))
+        .show(add);
 }

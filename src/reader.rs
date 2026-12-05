@@ -23,7 +23,7 @@ pub fn byte_at(s: &str, ch: usize) -> usize {
 /// Distance from the top of a row to the baseline of `font`.
 fn ascent(ctx: &Context, font: FontId) -> f32 {
     let size = font.size;
-    ctx.fonts(|f| f.layout_no_wrap("x".into(), font, Color32::WHITE))
+    ctx.fonts_mut(|f| f.layout_no_wrap("x".into(), font, Color32::WHITE))
         .rows
         .first()
         .and_then(|r| r.glyphs.first())
@@ -119,6 +119,7 @@ fn job(ctx: &Context, b: &Block, t: &Theme, text: &str) -> LayoutJob {
             } else {
                 Align::BOTTOM
             },
+            ..Default::default()
         }
     };
     job.first_row_min_height = line;
@@ -159,23 +160,30 @@ fn decorate(painter: &Painter, gal: &Galley, origin: Pos2) {
             }
         }
     };
+    let mut byte_offset = 0;
+    let mut section = 0;
     for row in &gal.rows {
         let mut run: Option<(usize, f32, f32, f32)> = None;
         for g in &row.glyphs {
-            let section = g.section_index as usize;
-            let end = g.pos.x + g.advance_width;
+            while section + 1 < sections.len() && byte_offset >= sections[section].byte_range.end {
+                section += 1;
+            }
+            let pos = row.pos + g.pos.to_vec2();
+            let end = pos.x + g.advance_width;
             match &mut run {
                 Some((current, _, to, _)) if *current == section => *to = end,
                 _ => {
                     draw(run.take());
                     let f = &sections[section].format;
                     if marked(f.underline) || marked(f.strikethrough) {
-                        run = Some((section, g.pos.x, end, g.pos.y));
+                        run = Some((section, pos.x, end, pos.y));
                     }
                 }
             }
+            byte_offset += g.chr.len_utf8();
         }
         draw(run);
+        byte_offset += usize::from(row.ends_with_newline);
     }
 }
 /// Split sections so that every find hit inside the block gets a background.
@@ -577,7 +585,7 @@ impl Page<'_> {
         let mut s = String::new();
         let r = ui.add(
             TextEdit::multiline(&mut s)
-                .frame(false)
+                .frame(Frame::NONE)
                 .margin(Vec2::ZERO)
                 .desired_rows(1)
                 .desired_width(f32::INFINITY)
@@ -1118,14 +1126,14 @@ impl Page<'_> {
                 cursor(ui.ctx(), id, n, n);
                 self.state.focus_caret = None
             }
-            let mut lay = |ui: &Ui, s: &str, w: f32| {
-                let mut j = job(ui.ctx(), b, t, s);
+            let mut lay = |ui: &Ui, buffer: &dyn TextBuffer, w: f32| {
+                let mut j = job(ui.ctx(), b, t, buffer.as_str());
                 j.wrap.max_width = w;
-                ui.fonts(|f| f.layout_job(j))
+                ui.fonts_mut(|f| f.layout_job(j))
             };
             let out = TextEdit::multiline(&mut text)
                 .id(id)
-                .frame(false)
+                .frame(Frame::NONE)
                 .margin(Vec2::ZERO)
                 .desired_rows(1)
                 .desired_width(f32::INFINITY)
@@ -1143,12 +1151,13 @@ impl Page<'_> {
             if out.response.has_focus()
                 && let Some(c) = out.cursor_range
             {
-                self.state.first_line = c.primary.rcursor.row == 0;
-                self.state.last_line = c.primary.rcursor.row + 1 >= out.galley.rows.len();
-                self.state.at_start = c.is_empty() && c.primary.ccursor.index == 0;
+                let row = out.galley.layout_from_cursor(c.primary).row;
+                self.state.first_line = row == 0;
+                self.state.last_line = row + 1 >= out.galley.rows.len();
+                self.state.at_start = c.is_empty() && c.primary.index == 0;
                 let [a, z] = c.sorted_cursors();
-                let a = byte_at(&b.text, a.ccursor.index);
-                let z = byte_at(&b.text, z.ccursor.index);
+                let a = byte_at(&b.text, a.index);
+                let z = byte_at(&b.text, z.index);
                 let start = b.location(&self.doc.text, a, false);
                 self.state.caret = start;
                 self.state.selection = if a < z {
@@ -1235,7 +1244,7 @@ impl Page<'_> {
             )
         };
         j.wrap.max_width = space;
-        let gal = ui.fonts(|f| f.layout_job(j));
+        let gal = ui.fonts_mut(|f| f.layout_job(j));
         let shift = match align {
             Align::Center => (space - gal.size().x) * 0.5,
             Align::Max => space - gal.size().x,
@@ -1271,7 +1280,7 @@ impl Page<'_> {
             let mut n = shown;
             let Some((x, row)) = gal.rows.iter().find_map(|row| {
                 if let Some(g) = row.glyphs.get(n) {
-                    return Some((g.pos.x, row.rect));
+                    return Some((row.pos.x + g.pos.x, row.rect()));
                 }
                 n = n.saturating_sub(row.glyphs.len() + usize::from(row.ends_with_newline));
                 None
@@ -1304,7 +1313,7 @@ impl Page<'_> {
                 return;
             }
         }
-        let at = |p: Pos2| to_text(gal.cursor_from_pos(p - origin).ccursor.index);
+        let at = |p: Pos2| to_text(gal.cursor_from_pos(p - origin).index);
         let link_at = |p: Pos2| {
             let hit = byte_at(&b.text, at(p));
             b.spans

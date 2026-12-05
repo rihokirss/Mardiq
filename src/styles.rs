@@ -15,12 +15,12 @@ impl App {
         self.theme = item;
         self.match_appearance();
     }
-    pub(super) fn gallery(&mut self, ctx: &Context, t: &Theme) {
+    pub(super) fn gallery(&mut self, root: &mut Ui, t: &Theme) {
         let et = self.prefs.et;
         let l = |a: &'static str, b: &'static str| if et { a } else { b };
-        SidePanel::right("styles")
-            .default_width(272.)
-            .width_range(248.0..=340.)
+        Panel::right("styles")
+            .default_size(272.)
+            .size_range(248.0..=340.)
             .resizable(true)
             .show_separator_line(false)
             .frame(Frame::new().fill(t.surface()).inner_margin(Margin {
@@ -29,7 +29,7 @@ impl App {
                 top: 12,
                 bottom: 10,
             }))
-            .show_animated(ctx, self.gallery && !self.focus, |ui| {
+            .show_animated_inside(root, self.gallery && !self.focus, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if self.style_edit.is_some() {

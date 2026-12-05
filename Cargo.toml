@@ -8,8 +8,8 @@ description = "Native Markdown reader and editor"
 anyhow = "1"
 base64 = "0.22"
 directories = "6"
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
-egui_extras = { version = "0.31.1", features = ["svg", "image"] }
+eframe = { version = "0.34.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+egui_extras = { version = "0.34.3", features = ["svg", "image"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp"] }
 minisign-verify = "0.3"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }

@@ -20,13 +20,13 @@ fn dropdown(ui: &mut Ui, t: &Theme, icon: Icon, name: &str, items: impl FnOnce(&
         RichText::new(name).font(font).color(ink),
     )
     .min_size(vec2(text_width + 56., 30.));
-    let menu = menu::menu_custom_button(ui, button, |ui| {
+    let r = ui.add(button);
+    let menu = Popup::menu(&r).show(|ui| {
         ui.spacing_mut().item_spacing.y = 1.;
         items(ui)
     });
-    let r = menu.response;
     let c = r.rect.right_center() - vec2(12., 0.);
-    let dy = if menu.inner.is_some() { -1. } else { 1. };
+    let dy = if menu.is_some() { -1. } else { 1. };
     ui.painter().add(Shape::line(
         vec![
             c + vec2(-3., -1.5 * dy),
@@ -236,7 +236,7 @@ impl App {
                                 } else {
                                     format!("{} ", "#".repeat(n as usize))
                                 });
-                                ui.close_menu();
+                                ui.close_kind(UiKind::Menu);
                             }
                         }
                     });
@@ -296,7 +296,7 @@ impl App {
                         ] {
                             if ui::menu_item(ui, t, Some(icon), label, "", false) {
                                 self.set_prefix(prefix);
-                                ui.close_menu();
+                                ui.close_kind(UiKind::Menu);
                             }
                         }
                     });
@@ -316,11 +316,11 @@ impl App {
                             false,
                         ) {
                             self.link_form(false);
-                            ui.close_menu();
+                            ui.close_kind(UiKind::Menu);
                         }
                         if ui::menu_item(ui, t, Some(Icon::Image), l("Pilt", "Image"), "", false) {
                             self.link_form(true);
-                            ui.close_menu();
+                            ui.close_kind(UiKind::Menu);
                         }
                         if ui::menu_item(
                             ui,
@@ -331,7 +331,7 @@ impl App {
                             false,
                         ) {
                             self.table = Some((3, 3));
-                            ui.close_menu();
+                            ui.close_kind(UiKind::Menu);
                         }
                         ui::hairline(ui, t);
                         for (icon, name, block) in [
@@ -355,7 +355,7 @@ impl App {
                         ] {
                             if ui::menu_item(ui, t, Some(icon), name, "", false) {
                                 self.insert_block(block);
-                                ui.close_menu();
+                                ui.close_kind(UiKind::Menu);
                             }
                         }
                         if ui::menu_item(
@@ -375,7 +375,7 @@ impl App {
                             let eol = if s.contains("\r\n") { "\r\n" } else { "\n" };
                             s.push_str(&format!("{eol}{eol}[^{n}]: …{eol}"));
                             self.formatted(s, at);
-                            ui.close_menu();
+                            ui.close_kind(UiKind::Menu);
                         }
                     });
                     divider(ui, t);

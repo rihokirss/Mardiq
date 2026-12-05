@@ -365,7 +365,7 @@ impl App {
                     self.query = q.into();
                 }
                 ("scroll", y) => scroll = y.parse().ok(),
-                ("menu", _) => ctx.memory_mut(|m| m.open_popup(Id::new("app-menu"))),
+                ("menu", _) => Popup::open_id(ctx, Id::new("app-menu")),
                 ("leave", _) => self.pending = Some(Pending::Close),
                 ("toast", text) => self.say(text),
                 ("link", _) => self.link_form(false),
@@ -909,8 +909,8 @@ impl App {
             self.request(Pending::Close, ctx)
         }
         if key(Modifiers::NONE, Key::Escape) {
-            if ctx.memory(|m| m.any_popup_open()) {
-                ctx.memory_mut(|m| m.close_popup());
+            if Popup::is_any_open(ctx) {
+                Popup::close_all(ctx);
                 return;
             }
             if self.menu_link.take().is_some() || self.table.take().is_some() {
@@ -1052,20 +1052,21 @@ impl App {
             self.source_job = Some((self.doc.text.clone(), stamp, job));
         }
         let cached = self.source_job.as_ref().unwrap();
-        let mut lay = |ui: &Ui, text: &str, w: f32| {
+        let mut lay = |ui: &Ui, buffer: &dyn TextBuffer, w: f32| {
+            let text = buffer.as_str();
             let mut job = if text == cached.0.as_str() {
                 cached.2.clone()
             } else {
                 syntax::markdown(text, t, size)
             };
             job.wrap.max_width = w;
-            ui.fonts(|f| f.layout_job(job))
+            ui.fonts_mut(|f| f.layout_job(job))
         };
         let mut view = self.doc.text.as_str();
         let buffer: &mut dyn TextBuffer = if self.read_only { &mut view } else { &mut s };
         let o = TextEdit::multiline(buffer)
             .id(id)
-            .frame(false)
+            .frame(Frame::NONE)
             .margin(Vec2::ZERO)
             .desired_width(f32::INFINITY)
             .desired_rows(12)
@@ -1075,7 +1076,7 @@ impl App {
         if let Some((ch, hit)) = reveal {
             let line = o
                 .galley
-                .pos_from_ccursor(text::CCursor::new(ch))
+                .pos_from_cursor(text::CCursor::new(ch))
                 .translate(o.galley_pos.to_vec2());
             if hit {
                 ui.scroll_to_rect_animation(
@@ -1094,10 +1095,10 @@ impl App {
         if o.response.has_focus()
             && let Some(c) = o.cursor_range
         {
-            self.reading.caret = byte_at(&s, c.primary.ccursor.index);
+            self.reading.caret = byte_at(&s, c.primary.index);
             let [a, b] = c.sorted_cursors();
             self.reading.selection =
-                (!c.is_empty()).then(|| byte_at(&s, a.ccursor.index)..byte_at(&s, b.ccursor.index));
+                (!c.is_empty()).then(|| byte_at(&s, a.index)..byte_at(&s, b.index));
         }
         if o.response.changed() {
             self.changed(formatting::source_newlines(&self.doc.text, s));
@@ -1254,7 +1255,8 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
         zoom_input(ctx);
         let dark = self.prefs.appearance.dark(ctx);
         if dark != self.dark {
@@ -1287,6 +1289,7 @@ impl eframe::App for App {
                 self.reading.go(self.reading.first, Jump::Top);
             }
             ui::apply(ctx, &t);
+            root.set_style(ctx.global_style());
             self.applied = Some(t.clone());
             self.source_job = None;
             self.reading.heights.clear();
@@ -1304,11 +1307,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
         }
-        self.bar(ctx, &t);
-        self.status(ctx, &t);
-        self.gallery(ctx, &t);
-        self.side(ctx, &t);
-        self.page(ctx, &t);
+        self.bar(root, ctx, &t);
+        self.status(root, &t);
+        self.gallery(root, &t);
+        self.side(root, ctx, &t);
+        self.page(root, ctx, &t);
         self.dialogs(ctx, &t);
         self.toast(ctx, &t);
         self.drop_hint(ctx, &t);
