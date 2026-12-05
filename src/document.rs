@@ -11,7 +11,7 @@ use std::{
 #[derive(Default)]
 pub struct Args {
     pub file: Option<PathBuf>,
-    pub view: bool,
+    pub view: Option<bool>,
     pub host: bool,
     pub line: usize,
     pub column: usize,
@@ -33,11 +33,11 @@ impl Args {
                         continue;
                     }
                     Some("--view") => {
-                        a.view = true;
+                        a.view = Some(true);
                         continue;
                     }
                     Some("--edit") => {
-                        a.view = false;
+                        a.view = Some(false);
                         continue;
                     }
                     Some("--stdio") => {
@@ -259,6 +259,9 @@ impl Document {
                 ..
             }
         )
+    }
+    pub fn opens_in_reading_view(&self, view: Option<bool>) -> bool {
+        !self.writable() || view.unwrap_or(!matches!(self.origin, Origin::New))
     }
     pub fn replace(&mut self, next: String) {
         if next == *self.text {

@@ -6,7 +6,7 @@ Mardiq is a native Rust Markdown reader and editor for Windows 11 x64. Open a Ma
 
 Open the portable executable in **dist/mardiq.exe**, or run **dist/Mardiq-setup-x64.exe** to register .md and .markdown. The finish page opens Mardiq in Windows Default apps so you can select the file types for double-click opening. Starting without a file opens an editable handbook. Drop a Markdown file on the window to open it. The window reopens at the size and position where it was closed, and each file reopens at the place where it was last read. The three-dot menu contains New document, recent files, Save a copy and language.
 
-One bar holds the document name, the Document/Source switch, Save, reading view, find, focus and reading styles. Reading view hides the formatting ribbon and ignores typing; **Edit** or F4 returns to editing. Find is case-insensitive, marks every match in both views and steps through them with Enter and Shift+Enter.
+One bar holds the document name, the Document/Source switch, Save, reading view, find, focus and reading styles. Existing files open in reading view, which hides the formatting ribbon and ignores typing. Select **Edit** or press F4 to edit. Find is case-insensitive, marks every match in both views and steps through them with Enter and Shift+Enter.
 
 Use the **−** and **+** buttons in the status bar or hold Ctrl while scrolling to zoom. Click the percentage to reset to 100%. Mardiq remembers your zoom level. The appearance switch offers System, Light and Dark. Each mode remembers its own reading style. The window title bar, menus, dialogs, code colours, diagrams and the document follow the active palette.
 
@@ -38,7 +38,7 @@ To publish a release, set **version** in Cargo.toml, commit, then tag that commi
 
 Use a SuperCommander build containing the Mardiq integration. Enable **Open Markdown in Mardiq (F3/F4)** in its settings. Install Mardiq or place the two executables side by side. F3 and F4 open Markdown from file panes and search results in a separate window. Closing it returns to SuperCommander.
 
-Standalone invocation accepts **--view** or **--edit**, optional **--line N --column N**, then **--** and a file path. Positions start at one and columns count Unicode scalar values.
+Standalone invocation accepts **--view** or **--edit**, optional **--line N --column N**, then **--** and a file path. Pass **--edit** to start editing immediately. Positions start at one and columns count Unicode scalar values.
 
 In host mode, SuperCommander starts one child with **--stdio** and supplies one UTF-8 JSON object per line in each direction. Mardiq requests **open** with version 1. The host replies with the document ID, title, text, revision and writing permission. **asset** requests a relative image path and returns base64 bytes. **save** sends text and its expected revision and receives the new revision or an error. The host owns local, UNC, SFTP and ZIP access. ZIP is read-only. Files beyond the host editor's 4 MiB limit use the existing SuperCommander viewer.
 

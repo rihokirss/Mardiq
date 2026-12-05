@@ -291,7 +291,7 @@ impl App {
             reading: Reading::default(),
             source: false,
             source_job: None,
-            read_only: args.view || !doc.writable(),
+            read_only: doc.opens_in_reading_view(args.view),
             focus: false,
             compact_outline: false,
             outline_at: None,
@@ -544,7 +544,7 @@ impl App {
         self.reading = Reading::default();
         self.reading.go(0, Jump::Top);
         self.source_cursor = None;
-        self.read_only = !self.doc.writable();
+        self.read_only = self.doc.opens_in_reading_view(None);
         self.source = false;
         self.query.clear();
         self.find = false;
