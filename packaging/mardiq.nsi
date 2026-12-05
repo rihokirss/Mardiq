@@ -14,11 +14,47 @@ UninstallIcon "..\assets\mardiq.ico"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "$(ChooseDefaults)"
 !define MUI_FINISHPAGE_RUN_FUNCTION OpenDefaults
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowFinish
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Estonian"
 LangString ChooseDefaults ${LANG_ENGLISH} "Choose Mardiq for Markdown in Windows Default apps"
 LangString ChooseDefaults ${LANG_ESTONIAN} "Vali Mardiq Windowsis Markdown-failide vaikerakenduseks"
+Function IsMardiqDefault
+  Exch $0
+  Push $1
+  Push $2
+  StrCpy $2 ${NSIS_MAX_STRLEN}
+  ; ASSOCSTR_EXECUTABLE for the effective default verb, including the user's choice.
+  System::Call 'shlwapi::AssocQueryStringW(i 0, i 2, w r0, p 0, w .r1, *i r2) i.r0'
+  ${If} $0 == 0
+  ${AndIf} $1 == "$INSTDIR\mardiq.exe"
+    StrCpy $0 1
+  ${Else}
+    StrCpy $0 0
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+Function ShowFinish
+  Push $0
+  Push ".md"
+  Call IsMardiqDefault
+  Pop $0
+  ${If} $0 == 1
+    Push ".markdown"
+    Call IsMardiqDefault
+    Pop $0
+    ${If} $0 == 1
+      ${NSD_Uncheck} $mui.FinishPage.Run
+      ShowWindow $mui.FinishPage.Run ${SW_HIDE}
+      GetDlgItem $0 $HWNDPARENT 1
+      ${NSD_SetFocus} $0
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+FunctionEnd
 Function OpenDefaults
   ExecShell "open" "ms-settings:defaultapps?registeredAppUser=Mardiq"
 FunctionEnd

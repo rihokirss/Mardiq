@@ -4,7 +4,7 @@ Mardiq is a native Rust Markdown reader and editor for Windows 11 x64. Open a Ma
 
 ## Run
 
-Open the portable executable in **dist/mardiq.exe**, or run **dist/Mardiq-setup-x64.exe** to register .md and .markdown. The finish page opens Mardiq in Windows Default apps so you can select the file types for double-click opening. Starting without a file opens an editable handbook. Drop a Markdown file on the window to open it. The window reopens at the size and position where it was closed, and each file reopens at the place where it was last read. The three-dot menu contains New document, recent files, Save a copy and language.
+Open the portable executable in **dist/mardiq.exe**, or run **dist/Mardiq-setup-x64.exe** to register .md and .markdown. The finish page offers to open Mardiq in Windows Default apps if either file type still needs to be assigned to Mardiq. Starting without a file opens an editable handbook. Drop a Markdown file on the window to open it. The window reopens at the size and position where it was closed, and each file reopens at the place where it was last read. The three-dot menu contains New document, recent files, Save a copy and language.
 
 One bar holds the document name, the Document/Source switch, Save, reading view, find, focus and reading styles. Existing files open in reading view, which hides the formatting ribbon and ignores typing. Select **Edit** or press F4 to edit. Find is case-insensitive, marks every match in both views and steps through them with Enter and Shift+Enter.
 
