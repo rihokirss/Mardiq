@@ -123,12 +123,8 @@ impl MediaCache {
             // The source stays readable when it cannot be drawn; the reason is one hover away.
             Some(Err(e)) => ui
                 .add(
-                    egui::Label::new(
-                        egui::RichText::new(label)
-                            .monospace()
-                            .color(t.muted()),
-                    )
-                    .sense(egui::Sense::click()),
+                    egui::Label::new(egui::RichText::new(label).monospace().color(t.muted()))
+                        .sense(egui::Sense::click()),
                 )
                 .on_hover_text(e),
             None => ui.add(egui::Spinner::new().size(16.).color(t.faint())),

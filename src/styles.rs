@@ -118,7 +118,10 @@ impl App {
                     StrokeKind::Inside,
                 );
                 if selected {
-                    let dot = Rect::from_center_size(rect.right_center() - vec2(22., 0.), Vec2::splat(20.));
+                    let dot = Rect::from_center_size(
+                        rect.right_center() - vec2(22., 0.),
+                        Vec2::splat(20.),
+                    );
                     p.circle_filled(dot.center(), 10., color(item.accent));
                     Icon::Check.paint(ui, dot, item.on_accent(), 13.);
                 }
@@ -188,11 +191,25 @@ impl App {
             self.style_edit = Some(s);
         }
         if self.prefs.custom.iter().any(|c| c.name == self.theme.name) {
-            if ui::menu_item(ui, t, Some(Icon::Pencil), l("Muuda stiili…", "Edit style…"), "", false) {
+            if ui::menu_item(
+                ui,
+                t,
+                Some(Icon::Pencil),
+                l("Muuda stiili…", "Edit style…"),
+                "",
+                false,
+            ) {
                 self.style_origin = Some(self.theme.name.clone());
                 self.style_edit = Some(self.theme.clone());
             }
-            if ui::menu_item(ui, t, Some(Icon::Trash), l("Kustuta stiil", "Delete style"), "", false) {
+            if ui::menu_item(
+                ui,
+                t,
+                Some(Icon::Trash),
+                l("Kustuta stiil", "Delete style"),
+                "",
+                false,
+            ) {
                 let n = self.theme.name.clone();
                 self.prefs.custom.retain(|c| c.name != n);
                 self.prefs.per_file.retain(|_, v| *v != n);
@@ -207,10 +224,16 @@ impl App {
             }
         }
         ui::hairline(ui, t);
-        if ui::menu_item(ui, t, None, l("Impordi stiil…", "Import a style…"), "", false)
-            && let Some(p) = rfd::FileDialog::new()
-                .add_filter("Mardiq", &["json"])
-                .pick_file()
+        if ui::menu_item(
+            ui,
+            t,
+            None,
+            l("Impordi stiil…", "Import a style…"),
+            "",
+            false,
+        ) && let Some(p) = rfd::FileDialog::new()
+            .add_filter("Mardiq", &["json"])
+            .pick_file()
         {
             let r = (|| -> Result<()> {
                 let mut s: Theme = serde_json::from_slice(&fs::read(p)?)?;
@@ -225,10 +248,16 @@ impl App {
                 self.fail(e)
             }
         }
-        if ui::menu_item(ui, t, None, l("Ekspordi stiil…", "Export this style…"), "", false)
-            && let Some(p) = rfd::FileDialog::new()
-                .set_file_name(format!("{}.mardiq-theme.json", self.theme.name))
-                .save_file()
+        if ui::menu_item(
+            ui,
+            t,
+            None,
+            l("Ekspordi stiil…", "Export this style…"),
+            "",
+            false,
+        ) && let Some(p) = rfd::FileDialog::new()
+            .set_file_name(format!("{}.mardiq-theme.json", self.theme.name))
+            .save_file()
             && let Err(e) = serde_json::to_vec_pretty(&self.theme)
                 .map_err(anyhow::Error::from)
                 .and_then(|b| atomic_write(&p, &b))
@@ -280,9 +309,24 @@ impl App {
         ui.add_space(8.);
         ui.spacing_mut().slider_width = (ui.available_width() - 62.).max(80.);
         for (n, r, label, decimals) in [
-            (&mut style.size, 12.0..=32., l("Kirjasuurus", "Text size"), 0),
-            (&mut style.leading, 1.0..=2.2, l("Reavahe", "Line height"), 2),
-            (&mut style.width, 380.0..=1100., l("Veeru laius", "Column width"), 0),
+            (
+                &mut style.size,
+                12.0..=32.,
+                l("Kirjasuurus", "Text size"),
+                0,
+            ),
+            (
+                &mut style.leading,
+                1.0..=2.2,
+                l("Reavahe", "Line height"),
+                2,
+            ),
+            (
+                &mut style.width,
+                380.0..=1100.,
+                l("Veeru laius", "Column width"),
+                0,
+            ),
             (
                 &mut style.heading_scale,
                 0.7..=1.6,
@@ -306,7 +350,10 @@ impl App {
             (&mut style.paper, l("Paber", "Page")),
             (&mut style.ink, l("Tekst", "Text")),
             (&mut style.accent, l("Lingid ja rõhud", "Links and accents")),
-            (&mut style.code, l("Kood ja tabelipäised", "Code and table headers")),
+            (
+                &mut style.code,
+                l("Kood ja tabelipäised", "Code and table headers"),
+            ),
             (&mut style.quote, l("Tsitaadid", "Quotations")),
             (&mut style.line, l("Jooned", "Rules and borders")),
         ] {
@@ -316,38 +363,53 @@ impl App {
             });
         }
         ui.add_space(6.);
-        ui.checkbox(&mut self.sample, l("Näita näidisdokumenti", "Show the style specimen"));
+        ui.checkbox(
+            &mut self.sample,
+            l("Näita näidisdokumenti", "Show the style specimen"),
+        );
         ui.add_space(10.);
         let mut done = false;
         ui.horizontal(|ui| {
-            if ui::button(ui, t, None, l("Salvesta stiil", "Save style"), Tone::Primary).clicked() {
-                let result = (|| -> Result<()> {
-                    style.name = style.name.trim().to_owned();
-                    style.validate()?;
-                    ensure!(
-                        self.prefs.themes().iter().all(|c| c.name != style.name
-                            || Some(&c.name) == self.style_origin.as_ref()),
-                        l("Selle nimega stiil on juba olemas", "A style with this name already exists")
-                    );
-                    if let Some(old) = self.style_origin.take() {
-                        self.prefs.custom.retain(|c| c.name != old);
-                        if self.prefs.default == old {
-                            self.prefs.default = style.name.clone();
-                        }
-                        if self.prefs.dark_default == old {
-                            self.prefs.dark_default = style.name.clone();
-                        }
-                        for n in self.prefs.per_file.values_mut() {
-                            if *n == old {
-                                *n = style.name.clone();
+            if ui::button(
+                ui,
+                t,
+                None,
+                l("Salvesta stiil", "Save style"),
+                Tone::Primary,
+            )
+            .clicked()
+            {
+                let result =
+                    (|| -> Result<()> {
+                        style.name = style.name.trim().to_owned();
+                        style.validate()?;
+                        ensure!(
+                            self.prefs.themes().iter().all(|c| c.name != style.name
+                                || Some(&c.name) == self.style_origin.as_ref()),
+                            l(
+                                "Selle nimega stiil on juba olemas",
+                                "A style with this name already exists"
+                            )
+                        );
+                        if let Some(old) = self.style_origin.take() {
+                            self.prefs.custom.retain(|c| c.name != old);
+                            if self.prefs.default == old {
+                                self.prefs.default = style.name.clone();
+                            }
+                            if self.prefs.dark_default == old {
+                                self.prefs.dark_default = style.name.clone();
+                            }
+                            for n in self.prefs.per_file.values_mut() {
+                                if *n == old {
+                                    *n = style.name.clone();
+                                }
                             }
                         }
-                    }
-                    self.prefs.custom.push(style.clone());
-                    self.choose(style.clone());
-                    self.prefs.save()?;
-                    Ok(())
-                })();
+                        self.prefs.custom.push(style.clone());
+                        self.choose(style.clone());
+                        self.prefs.save()?;
+                        Ok(())
+                    })();
                 match result {
                     Ok(()) => done = true,
                     Err(e) => self.fail(e),

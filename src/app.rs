@@ -678,8 +678,8 @@ impl App {
                 .map_or(0, |b| b.range.start),
         };
         let hits = find_all(&self.doc.text, &self.query);
-        self.reading.hit = (!hits.is_empty())
-            .then(|| hits.partition_point(|h| h.start < anchor) % hits.len());
+        self.reading.hit =
+            (!hits.is_empty()).then(|| hits.partition_point(|h| h.start < anchor) % hits.len());
         self.reading.hits = Arc::new(hits);
         self.searched = Some((self.query.clone(), stamp));
         if retyped {
@@ -1108,10 +1108,8 @@ impl App {
     /// large source view that costs tens of milliseconds, and Windows input services keep the
     /// channel open on most machines. Unless a screen reader is running, pause it for that view.
     fn assistive_load(&mut self, ctx: &Context) {
-        let heavy = self.source
-            && !self.sample
-            && self.doc.text.len() > 192 * 1024
-            && !screen_reader();
+        let heavy =
+            self.source && !self.sample && self.doc.text.len() > 192 * 1024 && !screen_reader();
         if heavy {
             if ctx
                 .accesskit_node_builder(Id::new("assistive-probe"), |_| ())
@@ -1171,9 +1169,8 @@ impl App {
                 {
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(80., 80.)));
                 }
-                let rgb = |c: Color32| {
-                    u32::from(c.r()) | u32::from(c.g()) << 8 | u32::from(c.b()) << 16
-                };
+                let rgb =
+                    |c: Color32| u32::from(c.r()) | u32::from(c.g()) << 8 | u32::from(c.b()) << 16;
                 // Border, caption and caption text. Windows 10 ignores these and keeps its own frame.
                 for (attribute, value) in [
                     (34u32, rgb(mix(t.paper, t.ink, 0.2))),

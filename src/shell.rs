@@ -67,14 +67,8 @@ impl App {
                     } else {
                         self.prefs.outline
                     };
-                    if ui::icon_button(
-                        ui,
-                        t,
-                        Icon::PanelLeft,
-                        self.tr("Sisukord", "Outline"),
-                        open,
-                    )
-                    .clicked()
+                    if ui::icon_button(ui, t, Icon::PanelLeft, self.tr("Sisukord", "Outline"), open)
+                        .clicked()
                     {
                         if Self::narrow(ctx) {
                             self.compact_outline = !self.compact_outline;
@@ -104,10 +98,8 @@ impl App {
                         );
                         job.wrap = text::TextWrapping::truncate_at_width(room - 14.);
                         let name = ui.fonts(|f| f.layout_job(job));
-                        let (rect, r) = ui.allocate_exact_size(
-                            vec2(name.size().x + 14., 30.),
-                            Sense::hover(),
-                        );
+                        let (rect, r) =
+                            ui.allocate_exact_size(vec2(name.size().x + 14., 30.), Sense::hover());
                         ui.painter().galley(
                             pos2(rect.left(), rect.center().y - name.size().y * 0.5),
                             name.clone(),
@@ -184,7 +176,11 @@ impl App {
                                     ui,
                                     t,
                                     Some(Icon::Pencil),
-                                    if compact { "" } else { self.tr("Muuda", "Edit") },
+                                    if compact {
+                                        ""
+                                    } else {
+                                        self.tr("Muuda", "Edit")
+                                    },
                                     Tone::Soft,
                                 )
                             });
@@ -253,164 +249,150 @@ impl App {
         }
         let et = self.prefs.et;
         let l = |a: &'static str, b: &'static str| if et { a } else { b };
-        ui::popup(
-            ui,
-            t,
-            id,
-            &more,
-            |ui| {
-                ui.set_width(264.);
-                ui.spacing_mut().item_spacing.y = 1.;
-                let close = |ui: &mut Ui| ui.memory_mut(|m| m.close_popup());
-                if ui::menu_item(
-                    ui,
-                    t,
-                    Some(Icon::FilePlus),
-                    l("Uus dokument", "New document"),
-                    "Ctrl+N",
-                    false,
-                ) {
-                    close(ui);
-                    self.request(Pending::New, ctx)
-                }
-                if ui::menu_item(
-                    ui,
-                    t,
-                    Some(Icon::FolderOpen),
-                    l("Ava fail…", "Open file…"),
-                    "Ctrl+O",
-                    false,
-                ) {
-                    close(ui);
-                    self.request(Pending::Open, ctx)
-                }
-                let current = self.doc.key();
-                let recent: Vec<String> = self
-                    .prefs
-                    .recent
-                    .iter()
-                    .filter(|p| **p != current)
-                    .take(5)
-                    .cloned()
-                    .collect();
-                if !recent.is_empty() {
-                    ui::hairline(ui, t);
-                    for path in recent {
-                        let name = path
-                            .rsplit(['/', '\\'])
-                            .next()
-                            .unwrap_or(&path)
-                            .to_owned();
-                        let top = ui.cursor().min;
-                        if ui::menu_item(ui, t, Some(Icon::FileText), &name, "", false) {
-                            close(ui);
-                            self.request(Pending::Path(PathBuf::from(&path)), ctx)
-                        }
-                        let row = Rect::from_min_size(top, vec2(ui.min_rect().width(), 30.));
-                        if ui.rect_contains_pointer(row) {
-                            show_tooltip_at_pointer(
-                                ui.ctx(),
-                                ui.layer_id(),
-                                Id::new(&path),
-                                |ui| ui.label(&path),
-                            );
-                        }
-                    }
-                }
+        ui::popup(ui, t, id, &more, |ui| {
+            ui.set_width(264.);
+            ui.spacing_mut().item_spacing.y = 1.;
+            let close = |ui: &mut Ui| ui.memory_mut(|m| m.close_popup());
+            if ui::menu_item(
+                ui,
+                t,
+                Some(Icon::FilePlus),
+                l("Uus dokument", "New document"),
+                "Ctrl+N",
+                false,
+            ) {
+                close(ui);
+                self.request(Pending::New, ctx)
+            }
+            if ui::menu_item(
+                ui,
+                t,
+                Some(Icon::FolderOpen),
+                l("Ava fail…", "Open file…"),
+                "Ctrl+O",
+                false,
+            ) {
+                close(ui);
+                self.request(Pending::Open, ctx)
+            }
+            let current = self.doc.key();
+            let recent: Vec<String> = self
+                .prefs
+                .recent
+                .iter()
+                .filter(|p| **p != current)
+                .take(5)
+                .cloned()
+                .collect();
+            if !recent.is_empty() {
                 ui::hairline(ui, t);
-                if ui::menu_item(
-                    ui,
-                    t,
-                    Some(Icon::Save),
-                    l("Salvesta", "Save"),
-                    "Ctrl+S",
-                    false,
-                ) {
-                    close(ui);
-                    self.save_or_report(false)
-                }
-                if ui::menu_item(
-                    ui,
-                    t,
-                    Some(Icon::Copy),
-                    l("Salvesta koopia…", "Save a copy…"),
-                    "Ctrl+Shift+S",
-                    false,
-                ) {
-                    close(ui);
-                    self.save_or_report(true)
-                }
-                ui::hairline(ui, t);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.;
-                    ui.add_space(10.);
-                    ui.label(l("Suurendus", "Zoom"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let zoom = ctx.zoom_factor();
-                        let mut next = zoom;
-                        if ui::icon_button(ui, t, Icon::Plus, l("Suurenda", "Zoom in"), false)
-                            .clicked()
-                        {
-                            next = zoom + 0.1;
-                        }
-                        let pct = format!("{}%", (zoom * 100.).round());
-                        let (rect, r) = ui.allocate_exact_size(vec2(48., 30.), Sense::click());
-                        ui.painter().text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            pct,
-                            ui::sans(13.),
-                            if r.hovered() { color(t.ink) } else { t.muted() },
-                        );
-                        if r.on_hover_text(l("Taasta 100%", "Reset to 100%")).clicked() {
-                            next = 1.;
-                        }
-                        if ui::icon_button(ui, t, Icon::Minus, l("Vähenda", "Zoom out"), false)
-                            .clicked()
-                        {
-                            next = zoom - 0.1;
-                        }
-                        let next = ((next * 10.).round() / 10.).clamp(0.7, 2.);
-                        if next != zoom {
-                            ctx.set_zoom_factor(next);
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(10.);
-                    ui.label(l("Keel", "Language"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let items = [(Icon::Type, "Eesti"), (Icon::Type, "English")];
-                        ui.add_space(2.);
-                        if let Some(i) =
-                            language_switch(ui, t, &items.map(|(_, n)| n), usize::from(!et))
-                        {
-                            self.prefs.et = i == 0;
-                            self.prefs_save();
-                        }
-                    });
-                });
-                #[cfg(windows)]
-                {
-                    ui::hairline(ui, t);
-                    if ui::menu_item(
-                        ui,
-                        t,
-                        Some(Icon::Settings2),
-                        l("Markdowni failiseosed…", "Markdown file associations…"),
-                        "",
-                        false,
-                    ) {
+                for path in recent {
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
+                    let top = ui.cursor().min;
+                    if ui::menu_item(ui, t, Some(Icon::FileText), &name, "", false) {
                         close(ui);
-                        if let Err(e) =
-                            open::that_detached("ms-settings:defaultapps?registeredAppUser=Mardiq")
-                        {
-                            self.fail(e)
-                        }
+                        self.request(Pending::Path(PathBuf::from(&path)), ctx)
+                    }
+                    let row = Rect::from_min_size(top, vec2(ui.min_rect().width(), 30.));
+                    if ui.rect_contains_pointer(row) {
+                        show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), Id::new(&path), |ui| {
+                            ui.label(&path)
+                        });
                     }
                 }
-            },
-        );
+            }
+            ui::hairline(ui, t);
+            if ui::menu_item(
+                ui,
+                t,
+                Some(Icon::Save),
+                l("Salvesta", "Save"),
+                "Ctrl+S",
+                false,
+            ) {
+                close(ui);
+                self.save_or_report(false)
+            }
+            if ui::menu_item(
+                ui,
+                t,
+                Some(Icon::Copy),
+                l("Salvesta koopia…", "Save a copy…"),
+                "Ctrl+Shift+S",
+                false,
+            ) {
+                close(ui);
+                self.save_or_report(true)
+            }
+            ui::hairline(ui, t);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.add_space(10.);
+                ui.label(l("Suurendus", "Zoom"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let zoom = ctx.zoom_factor();
+                    let mut next = zoom;
+                    if ui::icon_button(ui, t, Icon::Plus, l("Suurenda", "Zoom in"), false).clicked()
+                    {
+                        next = zoom + 0.1;
+                    }
+                    let pct = format!("{}%", (zoom * 100.).round());
+                    let (rect, r) = ui.allocate_exact_size(vec2(48., 30.), Sense::click());
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        pct,
+                        ui::sans(13.),
+                        if r.hovered() { color(t.ink) } else { t.muted() },
+                    );
+                    if r.on_hover_text(l("Taasta 100%", "Reset to 100%")).clicked() {
+                        next = 1.;
+                    }
+                    if ui::icon_button(ui, t, Icon::Minus, l("Vähenda", "Zoom out"), false)
+                        .clicked()
+                    {
+                        next = zoom - 0.1;
+                    }
+                    let next = ((next * 10.).round() / 10.).clamp(0.7, 2.);
+                    if next != zoom {
+                        ctx.set_zoom_factor(next);
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(10.);
+                ui.label(l("Keel", "Language"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let items = [(Icon::Type, "Eesti"), (Icon::Type, "English")];
+                    ui.add_space(2.);
+                    if let Some(i) =
+                        language_switch(ui, t, &items.map(|(_, n)| n), usize::from(!et))
+                    {
+                        self.prefs.et = i == 0;
+                        self.prefs_save();
+                    }
+                });
+            });
+            #[cfg(windows)]
+            {
+                ui::hairline(ui, t);
+                if ui::menu_item(
+                    ui,
+                    t,
+                    Some(Icon::Settings2),
+                    l("Markdowni failiseosed…", "Markdown file associations…"),
+                    "",
+                    false,
+                ) {
+                    close(ui);
+                    if let Err(e) =
+                        open::that_detached("ms-settings:defaultapps?registeredAppUser=Mardiq")
+                    {
+                        self.fail(e)
+                    }
+                }
+            }
+        });
     }
     pub(super) fn status(&mut self, ctx: &Context, t: &Theme) {
         if self.focus {
@@ -453,12 +435,24 @@ impl App {
                         let et = self.prefs.et;
                         ui.spacing_mut().item_spacing.x = 1.;
                         for (mode, icon, name) in [
-                            (Appearance::Dark, Icon::Moon, if et { "Tume" } else { "Dark" }),
-                            (Appearance::Light, Icon::Sun, if et { "Hele" } else { "Light" }),
+                            (
+                                Appearance::Dark,
+                                Icon::Moon,
+                                if et { "Tume" } else { "Dark" },
+                            ),
+                            (
+                                Appearance::Light,
+                                Icon::Sun,
+                                if et { "Hele" } else { "Light" },
+                            ),
                             (
                                 Appearance::System,
                                 Icon::Monitor,
-                                if et { "Süsteemi järgi" } else { "Follow system" },
+                                if et {
+                                    "Süsteemi järgi"
+                                } else {
+                                    "Follow system"
+                                },
                             ),
                         ] {
                             let on = self.prefs.appearance == mode;
@@ -467,15 +461,13 @@ impl App {
                                 WidgetInfo::selected(WidgetType::RadioButton, true, on, name)
                             });
                             if on || r.hovered() {
-                                ui.painter()
-                                    .rect_filled(rect, 6., if on { t.wash() } else { t.hover() });
+                                ui.painter().rect_filled(
+                                    rect,
+                                    6.,
+                                    if on { t.wash() } else { t.hover() },
+                                );
                             }
-                            icon.paint(
-                                ui,
-                                rect,
-                                if on { color(t.accent) } else { t.muted() },
-                                14.,
-                            );
+                            icon.paint(ui, rect, if on { color(t.accent) } else { t.muted() }, 14.);
                             if r.on_hover_text(name).clicked() && !on {
                                 self.prefs.appearance = mode;
                                 self.dark = mode.dark(ctx);
@@ -486,10 +478,8 @@ impl App {
                         }
                         ui.spacing_mut().item_spacing.x = 14.;
                         ui.add_space(10.);
-                        let style = ui.add(
-                            Label::new(small(&t.name, t.muted()))
-                                .sense(Sense::click()),
-                        );
+                        let style =
+                            ui.add(Label::new(small(&t.name, t.muted())).sense(Sense::click()));
                         if style
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(self.tr("Lugemisstiilid", "Reading styles"))
@@ -540,10 +530,9 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(10.);
                         ui.label(
-                            RichText::new(self.tr(
-                                "Pealkirjad ilmuvad siia.",
-                                "Headings will appear here.",
-                            ))
+                            RichText::new(
+                                self.tr("Pealkirjad ilmuvad siia.", "Headings will appear here."),
+                            )
                             .size(13.)
                             .color(t.faint()),
                         );
@@ -603,8 +592,7 @@ impl App {
                                 },
                                 ink,
                             );
-                            job.wrap =
-                                text::TextWrapping::truncate_at_width(rect.width() - x - 8.);
+                            job.wrap = text::TextWrapping::truncate_at_width(rect.width() - x - 8.);
                             let text = ui.fonts(|f| f.layout_job(job));
                             ui.painter().galley(
                                 pos2(rect.left() + x, rect.center().y - text.size().y * 0.5),
@@ -667,8 +655,7 @@ impl App {
                     ui.painter()
                         .rect_filled(rect, 7., t.hover().gamma_multiply(k));
                     Icon::X.paint(ui, rect, mix(t.paper, t.ink, 0.3 + 0.6 * k), 17.);
-                    if r
-                        .on_hover_text(self.tr("Välju fookusest  ·  Esc", "Leave focus  ·  Esc"))
+                    if r.on_hover_text(self.tr("Välju fookusest  ·  Esc", "Leave focus  ·  Esc"))
                         .clicked()
                     {
                         self.focus = false;
@@ -695,10 +682,7 @@ impl App {
                                     .id(Id::new("document-find"))
                                     .frame(false)
                                     .desired_width(190.)
-                                    .hint_text(
-                                        RichText::new(hint)
-                                            .color(t.faint()),
-                                    ),
+                                    .hint_text(RichText::new(hint).color(t.faint())),
                             );
                             if self.focus_find {
                                 r.request_focus();
@@ -752,8 +736,14 @@ impl App {
                                     self.step_hit(false)
                                 }
                             });
-                            if ui::icon_button(ui, t, Icon::X, self.tr("Sulge  ·  Esc", "Close  ·  Esc"), false)
-                                .clicked()
+                            if ui::icon_button(
+                                ui,
+                                t,
+                                Icon::X,
+                                self.tr("Sulge  ·  Esc", "Close  ·  Esc"),
+                                false,
+                            )
+                            .clicked()
                             {
                                 self.close_find()
                             }
@@ -908,7 +898,10 @@ impl App {
                     } else {
                         format!(
                             "{} {}",
-                            l("Leidsin salvestamata muudatused dokumendile", "Found unsaved changes to"),
+                            l(
+                                "Leidsin salvestamata muudatused dokumendile",
+                                "Found unsaved changes to"
+                            ),
                             self.doc.title
                         )
                     })

@@ -179,7 +179,13 @@ fn decorate(painter: &Painter, gal: &Galley, origin: Pos2) {
     }
 }
 /// Split sections so that every find hit inside the block gets a background.
-fn mark_hits(j: &mut LayoutJob, b: &Block, hits: &[Range<usize>], current: Option<usize>, t: &Theme) {
+fn mark_hits(
+    j: &mut LayoutJob,
+    b: &Block,
+    hits: &[Range<usize>],
+    current: Option<usize>,
+    t: &Theme,
+) {
     let (Some(a), Some(z)) = (b.spans.first(), b.spans.last()) else {
         return;
     };
@@ -339,7 +345,12 @@ fn slice(rect: Rect, first: bool, last: bool, radius: f32, fill: Color32, edge: 
         (true, false) => shapes.push(Shape::line(
             std::iter::once(pos2(l, bt))
                 .chain(arc(pos2(l + radius, tp + radius), radius, PI, 1.5 * PI))
-                .chain(arc(pos2(rt - radius, tp + radius), radius, 1.5 * PI, 2. * PI))
+                .chain(arc(
+                    pos2(rt - radius, tp + radius),
+                    radius,
+                    1.5 * PI,
+                    2. * PI,
+                ))
                 .chain([pos2(rt, bt)])
                 .collect(),
             edge,
@@ -417,7 +428,9 @@ impl Page<'_> {
             return 0.;
         }
         let margin = |b: &Block, above: bool| match b.kind {
-            Kind::Heading(n) if above => s * [2.6, 2.5, 2., 1.8, 1.6, 1.6][n.clamp(1, 6) as usize - 1],
+            Kind::Heading(n) if above => {
+                s * [2.6, 2.5, 2., 1.8, 1.6, 1.6][n.clamp(1, 6) as usize - 1]
+            }
             Kind::Heading(n) => s * [1.15, 0.85, 0.7, 0.6, 0.6, 0.6][n.clamp(1, 6) as usize - 1],
             Kind::Rule => s * 2.2,
             Kind::Body if b.group == 0 => s * 1.15,
@@ -441,7 +454,9 @@ impl Page<'_> {
         let body = t.size * t.leading;
         self.gap(i)
             + match b.kind {
-                Kind::Heading(n) => t.size * SCALE[n.clamp(1, 6) as usize - 1] * t.heading_scale * 1.25,
+                Kind::Heading(n) => {
+                    t.size * SCALE[n.clamp(1, 6) as usize - 1] * t.heading_scale * 1.25
+                }
                 Kind::Code(_) => {
                     (b.text.lines().count().max(1) as f32 * t.size * 1.35 + 26.).min(4000.)
                 }
@@ -840,10 +855,14 @@ impl Page<'_> {
                 let r = t.size * 0.135;
                 match level {
                     0 | 1 => ui.painter().circle_filled(c, r, quiet),
-                    2 => ui.painter().circle_stroke(c, r, Stroke::new(1.2_f32, quiet)),
-                    _ => ui
+                    2 => ui
                         .painter()
-                        .rect_filled(Rect::from_center_size(c, Vec2::splat(r * 1.8)), 1., quiet),
+                        .circle_stroke(c, r, Stroke::new(1.2_f32, quiet)),
+                    _ => ui.painter().rect_filled(
+                        Rect::from_center_size(c, Vec2::splat(r * 1.8)),
+                        1.,
+                        quiet,
+                    ),
                 };
             } else {
                 // Ordered items and footnotes. Long labels widen their own gutter.
@@ -881,8 +900,11 @@ impl Page<'_> {
             Kind::Rule => {
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
-                ui.painter()
-                    .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, color(t.line)));
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.center().y,
+                    Stroke::new(1.0_f32, color(t.line)),
+                );
             }
             Kind::Image(path) => {
                 let media = if self.specimen && path == "mardiq-mark.svg" {
@@ -891,7 +913,9 @@ impl Page<'_> {
                     None
                 } else {
                     match &self.doc.origin {
-                        Origin::File(p) => p.parent().map(|dir| Media::File(dir.join(decode(path)))),
+                        Origin::File(p) => {
+                            p.parent().map(|dir| Media::File(dir.join(decode(path))))
+                        }
                         Origin::Host { id, .. } => Some(Media::Hosted(id.clone(), path.clone())),
                         _ => None,
                     }
@@ -936,12 +960,18 @@ impl Page<'_> {
             t.muted(),
             16.,
         );
-        ui.painter().with_clip_rect(rect.shrink2(vec2(8., 0.))).galley(
-            pos2(rect.left() + 34., rect.center().y - text.size().y * 0.5),
-            text,
-            t.muted(),
-        );
-        if web && r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(path).clicked() {
+        ui.painter()
+            .with_clip_rect(rect.shrink2(vec2(8., 0.)))
+            .galley(
+                pos2(rect.left() + 34., rect.center().y - text.size().y * 0.5),
+                text,
+                t.muted(),
+            );
+        if web
+            && r.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(path)
+                .clicked()
+        {
             let _ = open::that_detached(path);
         }
     }
@@ -1063,8 +1093,7 @@ impl Page<'_> {
         };
         let finding = !self.state.hits.is_empty();
         if !self.readonly
-            && (self.state.active == Some(i)
-                || !finding && !b.spans.iter().any(|s| s.mark.math))
+            && (self.state.active == Some(i) || !finding && !b.spans.iter().any(|s| s.mark.math))
         {
             let mut text = b.text.clone();
             if let Some((target, n)) = self.state.focus_caret
@@ -1169,16 +1198,16 @@ impl Page<'_> {
             j.sections = sections;
         }
         let to_text = |shown: usize| {
-            map.iter()
-                .rev()
-                .find(|(start, ..)| *start <= shown)
-                .map_or(shown, |&(start, original, atom)| {
+            map.iter().rev().find(|(start, ..)| *start <= shown).map_or(
+                shown,
+                |&(start, original, atom)| {
                     if atom {
                         original
                     } else {
                         original + shown - start
                     }
-                })
+                },
+            )
         };
         let space = ui.available_width().max(1.);
         j.wrap.max_width = space;
@@ -1222,10 +1251,8 @@ impl Page<'_> {
             }) else {
                 continue;
             };
-            let image_rect = Rect::from_min_size(
-                origin + vec2(x, row.center().y - size.y * 0.5),
-                size,
-            );
+            let image_rect =
+                Rect::from_min_size(origin + vec2(x, row.center().y - size.y * 0.5), size);
             ui.painter().image(
                 tex,
                 image_rect,

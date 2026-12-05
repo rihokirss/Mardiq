@@ -81,7 +81,12 @@ pub fn fonts(ctx: &Context) {
         ("italic", "segoeuii.ttf", "", ""),
         ("bold-italic", "seguisbi.ttf", "", "bold"),
         ("serif", "georgia.ttf", "DejaVuSerif.ttf", ""),
-        ("serif-bold", "georgiab.ttf", "DejaVuSerif-Bold.ttf", "serif"),
+        (
+            "serif-bold",
+            "georgiab.ttf",
+            "DejaVuSerif-Bold.ttf",
+            "serif",
+        ),
         ("serif-italic", "georgiai.ttf", "", "serif"),
         ("serif-bold-italic", "georgiaz.ttf", "", "serif-bold"),
     ] {
@@ -264,7 +269,11 @@ pub fn button(ui: &mut Ui, t: &Theme, icon: Option<Icon>, label: &str, tone: Ton
             Tone::Primary => {
                 color(t.accent).lerp_to_gamma(color(t.ink), if down { 0.2 } else { 0.1 * k })
             }
-            Tone::Soft => mix(t.paper, t.ink, 0.065 + 0.05 * k + if down { 0.04 } else { 0. }),
+            Tone::Soft => mix(
+                t.paper,
+                t.ink,
+                0.065 + 0.05 * k + if down { 0.04 } else { 0. },
+            ),
             Tone::Ghost => {
                 if down {
                     t.pressed()
@@ -328,8 +337,11 @@ pub fn segmented(
     let (track, _) = ui.allocate_exact_size(vec2(total, 30.), Sense::hover());
     let mut chosen = None;
     let dark = t.dark();
-    ui.painter()
-        .rect_filled(track, 9., mix(t.paper, t.ink, if dark { 0.09 } else { 0.06 }));
+    ui.painter().rect_filled(
+        track,
+        9.,
+        mix(t.paper, t.ink, if dark { 0.09 } else { 0.06 }),
+    );
     let mut lefts = vec![track.left() + 2.];
     for w in &widths {
         lefts.push(lefts.last().unwrap() + w);
@@ -423,7 +435,11 @@ pub fn menu_item(
         icon.paint(
             ui,
             Rect::from_center_size(pos2(x + 8., rect.center().y), Vec2::splat(16.)),
-            if ui.is_enabled() { t.muted() } else { t.faint() },
+            if ui.is_enabled() {
+                t.muted()
+            } else {
+                t.faint()
+            },
             16.,
         );
         x += 26.;
@@ -458,8 +474,11 @@ pub fn caption(ui: &mut Ui, t: &Theme, text: &str) {
 }
 pub fn hairline(ui: &mut Ui, t: &Theme) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, t.hairline()));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0_f32, t.hairline()),
+    );
 }
 pub fn popup_frame(t: &Theme) -> Frame {
     Frame::new()

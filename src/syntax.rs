@@ -145,7 +145,11 @@ pub fn tint(job: &mut LayoutJob, hits: &[Range<usize>], current: Option<usize>, 
             push(at..lo, None);
             push(
                 lo..hi,
-                Some(mix(t.paper, t.accent, if current == Some(k) { 0.55 } else { 0.22 })),
+                Some(mix(
+                    t.paper,
+                    t.accent,
+                    if current == Some(k) { 0.55 } else { 0.22 },
+                )),
             );
             at = hi.max(at);
             k += 1;
@@ -169,7 +173,8 @@ impl Highlighter {
             line_height: Some((size * 1.55).round()),
             ..Default::default()
         };
-        let plain = |code: &str| LayoutJob::single_section(code.into(), format(color(t.ink), false));
+        let plain =
+            |code: &str| LayoutJob::single_section(code.into(), format(color(t.ink), false));
         let lang = lang
             .split([',', ' ', '{', '\t'])
             .next()
@@ -263,7 +268,17 @@ mod tests {
         let job = Highlighter::default().job(code, "rust", &t, 14.);
         assert_eq!(job.text, code);
         assert!(job.sections.len() > 4);
-        assert!(job.sections.iter().any(|s| s.format.color == color(t.accent)));
-        assert_eq!(Highlighter::default().job(code, "nope", &t, 14.).sections.len(), 1);
+        assert!(
+            job.sections
+                .iter()
+                .any(|s| s.format.color == color(t.accent))
+        );
+        assert_eq!(
+            Highlighter::default()
+                .job(code, "nope", &t, 14.)
+                .sections
+                .len(),
+            1
+        );
     }
 }

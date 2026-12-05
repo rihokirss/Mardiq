@@ -146,7 +146,11 @@ impl Theme {
     }
     /// Selected rows and active tools.
     pub fn wash(&self) -> Color32 {
-        mix(self.paper, self.accent, if self.dark() { 0.2 } else { 0.12 })
+        mix(
+            self.paper,
+            self.accent,
+            if self.dark() { 0.2 } else { 0.12 },
+        )
     }
     /// Menus, dialogs and floating bars.
     pub fn raised(&self) -> Color32 {

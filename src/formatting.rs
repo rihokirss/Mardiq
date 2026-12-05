@@ -142,7 +142,11 @@ mod tests {
     fn backspace_joins_blocks_and_drops_their_markers() {
         let s = "A **b**\r\n\r\n- [ ] c\r\n\r\n> ## d\n\n<!-- x -->\n\ne";
         let cut = |above: &str, current: &str| {
-            let r = join(s, s.find(above).unwrap() + above.len(), s.find(current).unwrap())?;
+            let r = join(
+                s,
+                s.find(above).unwrap() + above.len(),
+                s.find(current).unwrap(),
+            )?;
             let mut out = s.to_owned();
             out.replace_range(r, "");
             Some(out)

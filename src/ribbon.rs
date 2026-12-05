@@ -307,7 +307,14 @@ impl App {
                     }
                     divider(ui, t);
                     dropdown(ui, t, Icon::Plus, l("Lisa", "Insert"), |ui| {
-                        if ui::menu_item(ui, t, Some(Icon::Link), l("Link", "Link"), "Ctrl+K", false) {
+                        if ui::menu_item(
+                            ui,
+                            t,
+                            Some(Icon::Link),
+                            l("Link", "Link"),
+                            "Ctrl+K",
+                            false,
+                        ) {
                             self.link_form(false);
                             ui.close_menu();
                         }
@@ -315,7 +322,14 @@ impl App {
                             self.link_form(true);
                             ui.close_menu();
                         }
-                        if ui::menu_item(ui, t, Some(Icon::Table2), l("Tabel…", "Table…"), "", false) {
+                        if ui::menu_item(
+                            ui,
+                            t,
+                            Some(Icon::Table2),
+                            l("Tabel…", "Table…"),
+                            "",
+                            false,
+                        ) {
                             self.table = Some((3, 3));
                             ui.close_menu();
                         }
@@ -344,7 +358,14 @@ impl App {
                                 ui.close_menu();
                             }
                         }
-                        if ui::menu_item(ui, t, Some(Icon::Footprints), l("Allmärkus", "Footnote"), "", false) {
+                        if ui::menu_item(
+                            ui,
+                            t,
+                            Some(Icon::Footprints),
+                            l("Allmärkus", "Footnote"),
+                            "",
+                            false,
+                        ) {
                             let n = (1..)
                                 .find(|n| !self.doc.text.contains(&format!("[^{n}]")))
                                 .unwrap();
@@ -364,7 +385,11 @@ impl App {
                             Icon::Undo2,
                             l("Võta tagasi  ·  Ctrl+Z", "Undo  ·  Ctrl+Z"),
                         ),
-                        (true, Icon::Redo2, l("Tee uuesti  ·  Ctrl+Y", "Redo  ·  Ctrl+Y")),
+                        (
+                            true,
+                            Icon::Redo2,
+                            l("Tee uuesti  ·  Ctrl+Y", "Redo  ·  Ctrl+Y"),
+                        ),
                     ] {
                         let clicked = ui
                             .add_enabled_ui(self.doc.has_history(redo), |ui| {
@@ -442,7 +467,11 @@ impl App {
                 let target = field(
                     ui,
                     &mut f.target,
-                    if f.image { "pildid/joonis.png" } else { "https://" },
+                    if f.image {
+                        "pildid/joonis.png"
+                    } else {
+                        "https://"
+                    },
                 );
                 if fresh {
                     if f.text.is_empty() { text } else { target }.request_focus();
@@ -478,8 +507,14 @@ impl App {
                     }
                     if f.image
                         && !matches!(self.doc.origin, Origin::Host { .. })
-                        && ui::button(ui, t, Some(Icon::FolderOpen), l("Vali fail…", "Choose file…"), Tone::Soft)
-                            .clicked()
+                        && ui::button(
+                            ui,
+                            t,
+                            Some(Icon::FolderOpen),
+                            l("Vali fail…", "Choose file…"),
+                            Tone::Soft,
+                        )
+                        .clicked()
                         && let Some(p) = rfd::FileDialog::new()
                             .add_filter("Image", &["png", "jpg", "jpeg", "svg", "gif", "webp"])
                             .pick_file()
