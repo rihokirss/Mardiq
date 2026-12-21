@@ -1073,6 +1073,7 @@ impl App {
             .lock_focus(true)
             .layouter(&mut lay)
             .show(ui);
+        self.reading.track_selection(&o.response);
         if let Some((ch, hit)) = reveal {
             let line = o
                 .galley

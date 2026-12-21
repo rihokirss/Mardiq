@@ -754,7 +754,13 @@ impl App {
                     });
                     ui.add_space(6.);
                 }
+                let reading = if self.sample {
+                    &self.sample_state
+                } else {
+                    &self.reading
+                };
                 let mut scroll = ScrollArea::vertical()
+                    .animated(!reading.selecting(ctx))
                     .id_salt(("document-scroll", self.source, self.sample))
                     .auto_shrink([false, false]);
                 if let Some(y) = self.capture.as_mut().and_then(|c| c.scroll.take()) {
@@ -772,6 +778,12 @@ impl App {
                             ui.add_space(tail);
                         });
                     });
+                    let reading = if self.sample {
+                        &self.sample_state
+                    } else {
+                        &self.reading
+                    };
+                    reading.scroll_selection(ui);
                 });
                 self.scrolled = out.state.offset.y > 1.;
                 if self.find {

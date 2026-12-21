@@ -272,6 +272,7 @@ pub struct Reading {
     pub selection: Option<Range<usize>>,
     pub caret: usize,
     pub edit_id: Option<Id>,
+    selection_drag: Option<Id>,
     pub first_line: bool,
     pub last_line: bool,
     pub at_start: bool,
@@ -284,6 +285,47 @@ pub struct Reading {
     pub heights: Vec<f32>,
 }
 impl Reading {
+    pub fn track_selection(&mut self, response: &Response) {
+        if response.is_pointer_button_down_on() {
+            self.selection_drag = Some(response.id);
+        }
+    }
+
+    pub fn selecting(&self, ctx: &Context) -> bool {
+        self.selection_drag
+            .is_some_and(|id| ctx.is_being_dragged(id))
+            && ctx.input(|i| i.pointer.primary_down())
+    }
+
+    pub fn scroll_selection(&self, ui: &Ui) {
+        if !self.selecting(ui.ctx()) {
+            return;
+        }
+        let Some(pointer) = ui.ctx().pointer_interact_pos() else {
+            return;
+        };
+        // ScrollArea ignores wheel input during a widget drag. Replace the
+        // text widget's automatic caret reveal too, so it can't fight the wheel.
+        let clip = ui.clip_rect();
+        ui.scroll_to_rect_animation(clip, None, ScrollAnimation::none());
+        let delta = ui.input(|input| {
+            let wheel = input.smooth_scroll_delta().y;
+            if wheel != 0. {
+                return wheel;
+            }
+            let edge = 24_f32.min(clip.height() * 0.5);
+            let above = (clip.top() + edge - pointer.y).max(0.);
+            let below = (pointer.y - clip.bottom() + edge).max(0.);
+            (above - below).clamp(-64., 64.) * 16. * input.stable_dt.min(0.05)
+        });
+        let content = ui.min_rect();
+        if delta > 0. && content.top() < clip.top()
+            || delta < 0. && content.bottom() > clip.bottom()
+        {
+            ui.scroll_with_delta_animation(vec2(0., delta), ScrollAnimation::none());
+        }
+    }
+
     pub fn go(&mut self, row: usize, how: Jump) {
         // Unmeasured rows above the target shift it; repeat until the layout settles.
         self.jump = Some((row, how, if how == Jump::Near { 1 } else { 3 }));
@@ -1039,6 +1081,7 @@ impl Page<'_> {
                             .selectable(self.readonly)
                             .sense(Sense::click()),
                     );
+                    self.state.track_selection(&r);
                     edit = !self.readonly && r.double_clicked();
                 }
             });
@@ -1140,6 +1183,7 @@ impl Page<'_> {
                 .horizontal_align(align)
                 .layouter(&mut lay)
                 .show(ui);
+            self.state.track_selection(&out.response);
             decorate(ui.painter(), &out.galley, out.galley_pos);
             if out.response.changed() {
                 self.change = Some(b.edit(&self.doc.text, &text));
@@ -1272,6 +1316,9 @@ impl Page<'_> {
             ui.painter().galley(origin, Arc::clone(&gal), color(t.ink));
             (origin, r)
         };
+        if self.readonly {
+            self.state.track_selection(&r);
+        }
         decorate(ui.painter(), &gal, origin);
         if self.readonly && b.spans.iter().any(|s| s.mark.image.is_some()) {
             r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &b.text));
@@ -1343,5 +1390,78 @@ impl Page<'_> {
                 ui.ctx().set_cursor_icon(CursorIcon::Text)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_selection_scrolls_at_edges_and_with_wheel() {
+        let ctx = Context::default();
+        let mut reading = Reading::default();
+        let mut text = "a long line of text\n".repeat(100);
+        let mut frame = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 200.))),
+                events,
+                ..Default::default()
+            };
+            let mut range = None;
+            let mut offset = 0.;
+            let _ = ctx.run_ui(input, |ui| {
+                offset = ScrollArea::vertical()
+                    .animated(!reading.selecting(&ctx))
+                    .show(ui, |ui| {
+                        let out = TextEdit::multiline(&mut text).show(ui);
+                        reading.track_selection(&out.response);
+                        range = out.cursor_range;
+                        reading.scroll_selection(ui);
+                    })
+                    .state
+                    .offset
+                    .y;
+            });
+            (offset, range)
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![]);
+        let start = pos2(20., 25.);
+        frame(vec![Event::PointerMoved(start), button(start, true)]);
+        let middle = pos2(60., 100.);
+        let (_, before) = frame(vec![Event::PointerMoved(middle)]);
+        frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            phase: TouchPhase::Move,
+            delta: vec2(0., -30.),
+            modifiers: Modifiers::NONE,
+        }]);
+        let (wheel, after) = frame(vec![]);
+        assert!(wheel > 0.);
+        let (before, after) = (before.unwrap(), after.unwrap());
+        assert_eq!(before.secondary, after.secondary);
+        assert!(after.primary.index > before.primary.index);
+        // Let egui finish smoothing the wheel event before testing the edges.
+        for _ in 0..60 {
+            if !ctx.input(|i| i.is_scrolling()) {
+                break;
+            }
+            frame(vec![]);
+        }
+        let (settled, _) = frame(vec![]);
+        let (bottom, _) = frame(vec![Event::PointerMoved(pos2(60., 199.))]);
+        let (continued, _) = frame(vec![]);
+        assert!(continued > bottom && bottom > settled);
+        let top = pos2(60., 1.);
+        let (up, _) = frame(vec![Event::PointerMoved(top)]);
+        assert!(up < continued);
+        let (released, _) = frame(vec![button(top, false)]);
+        assert_eq!(frame(vec![]).0, released);
     }
 }
