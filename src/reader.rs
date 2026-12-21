@@ -10,6 +10,7 @@ use crate::{
 use eframe::egui::{
     style::ScrollAnimation,
     text::{CCursor, CCursorRange, LayoutJob},
+    text_selection::LabelSelectionState,
     *,
 };
 use std::{f32::consts::PI, ops::Range, sync::Arc};
@@ -273,6 +274,7 @@ pub struct Reading {
     pub caret: usize,
     pub edit_id: Option<Id>,
     selection_drag: Option<Id>,
+    selected_rows: Range<usize>,
     pub first_line: bool,
     pub last_line: bool,
     pub at_start: bool,
@@ -527,6 +529,15 @@ impl Page<'_> {
             self.blank(ui);
             return;
         }
+        if !self.readonly
+            || !ui
+                .ctx()
+                .plugin::<LabelSelectionState>()
+                .lock()
+                .has_selection()
+        {
+            self.state.selected_rows = 0..0;
+        }
         let mut i = 0;
         self.state.heights.resize(self.rows.len(), 0.);
         let clip = ui.clip_rect();
@@ -553,7 +564,9 @@ impl Page<'_> {
                 self.state.first = i;
                 first = true
             }
+            let selected = &self.state.selected_rows;
             if jump.is_none()
+                && !(i < selected.end && selected.start < end)
                 && self.state.active.is_none_or(|a| !(i..end).contains(&a))
                 && (y > clip.bottom() + 200. || h > 0. && y + h < clip.top() - 200.)
             {
@@ -1076,12 +1089,12 @@ impl Page<'_> {
                     let code = b.text.trim_end_matches(['\n', '\r']);
                     let mut layout = self.syntax.job(code, lang, t, (t.size * 0.85).round());
                     layout.wrap.max_width = ui.available_width();
-                    let r = ui.add(
-                        Label::new(layout)
-                            .selectable(self.readonly)
-                            .sense(Sense::click()),
-                    );
-                    self.state.track_selection(&r);
+                    let r = if self.readonly {
+                        let galley = ui.fonts_mut(|f| f.layout_job(layout));
+                        self.selectable(ui, i, galley)
+                    } else {
+                        ui.add(Label::new(layout).selectable(false).sense(Sense::click()))
+                    };
                     edit = !self.readonly && r.double_clicked();
                 }
             });
@@ -1141,6 +1154,38 @@ impl Page<'_> {
             self.expression = Some(b.clone());
         }
     }
+    // Label normally skips selection handling outside the clip rect. egui then
+    // drops the whole selection if either endpoint is missing from the frame.
+    fn selectable(&mut self, ui: &mut Ui, i: usize, galley: Arc<Galley>) -> Response {
+        let (_, rect) = ui.allocate_space(galley.size());
+        let id = ui.make_persistent_id(("reading-text", i));
+        let r = ui.interact(rect, id, Sense::click_and_drag());
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, galley.text()));
+        self.state.track_selection(&r);
+        if r.is_pointer_button_down_on()
+            && ui.input(|s| s.pointer.primary_pressed() && !s.modifiers.shift)
+        {
+            self.state.selected_rows = i..i + 1;
+        }
+        let visible = ui.is_rect_visible(rect);
+        if visible && self.state.selecting(ui.ctx()) {
+            let rows = &mut self.state.selected_rows;
+            rows.start = rows.start.min(i);
+            rows.end = rows.end.max(i + 1);
+        }
+        if visible || self.state.selected_rows.contains(&i) {
+            LabelSelectionState::label_text_selection(
+                ui,
+                &r,
+                rect.min,
+                galley,
+                color(self.t.ink),
+                Stroke::NONE,
+            );
+        }
+        r
+    }
+
     fn text(&mut self, ui: &mut Ui, i: usize) {
         let b = &self.rows[i];
         let t = self.t;
@@ -1298,11 +1343,7 @@ impl Page<'_> {
         let (origin, r) = if self.readonly {
             let r = ui
                 .with_layout(Layout::top_down(align), |ui| {
-                    ui.add(
-                        Label::new(gal.clone())
-                            .selectable(true)
-                            .sense(Sense::click_and_drag()),
-                    )
+                    self.selectable(ui, i, gal.clone())
                 })
                 .inner;
             (r.rect.min, r)
@@ -1316,9 +1357,6 @@ impl Page<'_> {
             ui.painter().galley(origin, Arc::clone(&gal), color(t.ink));
             (origin, r)
         };
-        if self.readonly {
-            self.state.track_selection(&r);
-        }
         decorate(ui.painter(), &gal, origin);
         if self.readonly && b.spans.iter().any(|s| s.mark.image.is_some()) {
             r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &b.text));
@@ -1463,5 +1501,115 @@ mod tests {
         assert!(up < continued);
         let (released, _) = frame(vec![button(top, false)]);
         assert_eq!(frame(vec![]).0, released);
+    }
+
+    #[test]
+    fn reading_selection_survives_scrolling_past_the_first_paragraph() {
+        let ctx = Context::default();
+        ui::fonts(&ctx);
+        let theme = Theme::all().remove(0);
+        ui::apply(&ctx, &theme);
+        let doc = Document::new(
+            "test".into(),
+            (0..80)
+                .map(|i| format!("Paragraph {i:02} with text to select.\n\n"))
+                .collect(),
+        );
+        let rows = crate::markdown::parse(&doc.text);
+        let mut reading = Reading::default();
+        let mut media = MediaCache::new(ctx.clone());
+        let mut syntax = Highlighter::default();
+        let mut frame = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420., 200.))),
+                events,
+                ..Default::default()
+            };
+            let mut offset = 0.;
+            let out = ctx.run_ui(input, |ui| {
+                offset = ScrollArea::vertical()
+                    .animated(!reading.selecting(&ctx))
+                    .show(ui, |ui| {
+                        Page {
+                            rows: &rows,
+                            doc: &doc,
+                            t: &theme,
+                            media: &mut media,
+                            syntax: &mut syntax,
+                            state: &mut reading,
+                            readonly: true,
+                            specimen: false,
+                            et: false,
+                            change: None,
+                            expression: None,
+                        }
+                        .render(ui);
+                        reading.scroll_selection(ui);
+                    })
+                    .state
+                    .offset
+                    .y;
+            });
+            let copied = out
+                .platform_output
+                .commands
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    OutputCommand::CopyText(s) => Some(s),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (offset, copied)
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![]);
+        let start = pos2(1., 12.);
+        frame(vec![Event::PointerMoved(start), button(start, true)]);
+        let edge = pos2(120., 198.);
+        frame(vec![Event::PointerMoved(edge)]);
+        assert!(frame(vec![Event::Copy]).1.contains("Paragraph 00"));
+        let middle = pos2(120., 100.);
+        frame(vec![
+            Event::PointerMoved(middle),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                phase: TouchPhase::Move,
+                delta: vec2(0., -360.),
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        for _ in 0..45 {
+            frame(vec![]);
+        }
+        let (wheel, copied) = frame(vec![Event::Copy]);
+        assert!(
+            wheel > 250. && copied.starts_with("Paragraph 00"),
+            "{wheel} {copied:?}"
+        );
+        frame(vec![Event::PointerMoved(edge)]);
+        for _ in 0..60 {
+            frame(vec![]);
+        }
+        let (offset, copied) = frame(vec![Event::Copy]);
+        assert!(offset > wheel + 200., "{offset}");
+        assert!(
+            copied.starts_with("Paragraph 00") && copied.contains("Paragraph 06"),
+            "{copied:?}"
+        );
+        frame(vec![button(edge, false)]);
+        assert_eq!(frame(vec![Event::Copy]).1, copied);
+        frame(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(frame(vec![Event::Copy]).1.is_empty());
     }
 }
