@@ -52,10 +52,11 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 ## Editing objects
 
 - In edit mode, move the pointer to the left margin and open **…** for actions specific to that block. Click **Block quote** again to return quoted text to a paragraph.
+- Press **Enter** in a numbered list to continue with the next number, even while the new item is empty.
 - Choose **List → Task list** for Markdown tasks (`- [ ]` and `- [x]`). Choose **Insert → Checkbox** for a single `☐` inside text or a table cell. Click a box in edit mode to toggle it. Other viewers may display inline boxes as plain characters.
-- Click a table cell to add or remove rows and columns, toggle **Header row** or delete the table. Use Ctrl+Z to undo. A headerless table keeps its first data row and the Markdown separator. Mardiq adds `<!-- table-no-header -->` immediately above it. Other viewers may style the first row as a header.
+- Hover over a table row and click **+** on the right to insert a row below, or **−** to remove the highlighted row. The only remaining row is protected. Click a cell to open the full toolbar for rows, columns, **Header row** and table deletion. Use Ctrl+Z to undo. A headerless table keeps its first data row and the Markdown separator. Mardiq adds `<!-- table-no-header -->` immediately above it. Other viewers may style the first row as a header.
 - Pasting a bitmap saves a PNG in the document's `images` folder. Save new documents first and keep the folder with the Markdown file. Undo removes the link and leaves the image on disk.
-- Click a standalone image to change its alignment and width. A left or right image can wrap the next ordinary paragraph in the editor and exported PDF. The layout is stored in a comment such as `<!-- image: left 38 wrap -->` above the image, where 38 is the width in percent.
+- Click a standalone image to select it. Drag the blue corner handle to resize it proportionally. Press **Delete** to remove the selected image from the document or **Esc** to deselect it. Double-click the image for alignment, wrapping and exact width. A left or right image can wrap the next ordinary paragraph in the editor and exported PDF. The layout is stored in a comment such as `<!-- image: left 38 wrap -->` above the image, where 38 is the width in percent.
 
 ## Heading numbering
 

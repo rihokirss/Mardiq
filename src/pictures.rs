@@ -58,6 +58,32 @@ impl Placement {
         }
         (Self::default(), at)
     }
+    pub fn max_width(self) -> u8 {
+        if self.wrap { 75 } else { 100 }
+    }
+
+    // The opposite edge stays fixed. A centred picture expands equally on both sides.
+    pub fn drag_width(self, x: f32) -> u8 {
+        let fraction = match self.side {
+            FieldAlign::Left => x,
+            FieldAlign::Right => 1. - x,
+            FieldAlign::Center => 2. * x - 1.,
+        };
+        ((100. * fraction).round() as u8).clamp(10, self.max_width())
+    }
+
+    pub fn apply(self, source: &str, at: usize) -> String {
+        let (_, start) = Self::at(source, at);
+        let nl = if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut next = source.to_owned();
+        next.replace_range(start..at, &self.marker(nl));
+        next
+    }
+
     pub fn marker(self, nl: &str) -> String {
         if self == Self::default() {
             return String::new();
@@ -164,6 +190,21 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn resize_preserves_anchor_wrapping_and_original_link() {
+        let link = "![Skeem](<kaust/pilt 1.png> \"Märkus\")";
+        let md = format!("Ülal\r\n\r\n<!-- image: right 35 wrap -->\r\n{link}\r\n\r\nAll");
+        let at = md.find("![").unwrap();
+        let mut p = Placement::at(&md, at).0;
+        assert_eq!(p.drag_width(0.), 75);
+        p.width = p.drag_width(0.55);
+        assert_eq!(p.apply(&md, at), md.replace("35", "45"));
+        assert_eq!(Placement::default().drag_width(0.75), 50);
+        p.side = FieldAlign::Left;
+        assert_eq!(p.drag_width(0.02), 10);
+        assert_eq!(p.drag_width(0.63), 63);
+    }
+
     #[test]
     fn positioned_picture_roundtrips_with_following_paragraph() {
         let placement = Placement {

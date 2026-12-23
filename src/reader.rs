@@ -15,6 +15,9 @@ use eframe::egui::{
 };
 use std::{f32::consts::PI, ops::Range, sync::Arc};
 
+// Two 26-point targets, separated from the table and the scroll bar.
+const ROW_TOOLS_WIDTH: f32 = 6. + 26. * 2. + 12.;
+
 /// Heading sizes relative to body text.
 const SCALE: [f32; 6] = [2.1, 1.5, 1.25, 1.1, 1., 0.92];
 
@@ -369,7 +372,7 @@ pub enum ObjectAction {
     Edit,
     Delete,
     Duplicate,
-    Header,
+    Table(crate::tables::Action),
 }
 #[derive(Default)]
 pub struct Reading {
@@ -378,6 +381,7 @@ pub struct Reading {
     pub caret: usize,
     pub edit_id: Option<Id>,
     pub object_action: Option<(usize, ObjectAction)>,
+    pub cell_spaces: Option<(usize, usize)>,
     selection_drag: Option<Id>,
     selected_rows: Range<usize>,
     pub first_line: bool,
@@ -844,7 +848,7 @@ impl Page<'_> {
                         "",
                         header,
                     ) {
-                        self.state.object_action = Some((i, Header));
+                        self.state.object_action = Some((i, Table(crate::tables::Action::Header)));
                     }
                 }
                 if matches!(
@@ -1051,7 +1055,13 @@ impl Page<'_> {
         let header = matches!(self.rows[i].kind, Kind::Cell { header: true, .. });
         let first = i == 0 || self.cell(i - 1) != self.cell(i);
         let last = self.cell(end) != self.cell(i);
-        let width = ui.available_width();
+        // Keep the row actions outside the text, even in narrow windows. Reserve
+        // their space before hover so that moving the mouse never reflows a cell.
+        let mut width = ui.available_width();
+        if !self.readonly {
+            let right = ui.clip_rect().right() - ROW_TOOLS_WIDTH;
+            width = width.min((right - ui.cursor().left()).max(1.));
+        }
         let total: f32 = (i..end)
             .map(|ix| weights.get(ix - i).copied().unwrap_or(9.))
             .sum();
@@ -1103,8 +1113,77 @@ impl Page<'_> {
                 Stroke::new(1.0_f32, mix(t.paper, t.line, if header { 1. } else { 0.6 })),
             ));
         }
+        if !self.readonly {
+            self.row_tools(ui, i, rect, first && last, &mut shapes);
+        }
         ui.painter().set(slot, Shape::Vec(shapes));
     }
+
+    fn row_tools(&mut self, ui: &mut Ui, i: usize, row: Rect, only: bool, shapes: &mut Vec<Shape>) {
+        use crate::tables::Action::{RemoveRow, RowAfter};
+        let visible = row.intersect(ui.clip_rect());
+        if visible.height() < 26. {
+            return;
+        }
+        let center = pos2(row.right() + 19., visible.center().y);
+        let add = Rect::from_center_size(center, Vec2::splat(26.));
+        let remove = add.translate(vec2(26., 0.));
+        if !ui.rect_contains_pointer(row.union(remove)) || self.state.selecting(ui.ctx()) {
+            return;
+        }
+        let t = self.t;
+        let l = |et, en| if self.et { et } else { en };
+        for (rect, icon, tip, action) in [
+            (
+                add,
+                Icon::Plus,
+                l("Lisa rida alla", "Insert row below"),
+                RowAfter,
+            ),
+            (
+                remove,
+                Icon::Minus,
+                l("Kustuta rida", "Delete row"),
+                RemoveRow,
+            ),
+        ] {
+            let insert = icon == Icon::Plus;
+            if only && !insert {
+                continue;
+            }
+            let id = ui.id().with(("table-row", i, insert));
+            let r = ui
+                .interact(rect, id, Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+            let hot = r.hovered() || r.has_focus();
+            let (fill, ink) = match (insert, hot) {
+                (true, false) => (t.wash(), color(t.accent)),
+                (true, true) => (color(t.accent), t.on_accent()),
+                (false, false) => (t.hover(), t.muted()),
+                (false, true) => {
+                    let red = ui.visuals().error_fg_color;
+                    (red.gamma_multiply(0.14), red)
+                }
+            };
+            ui.painter().circle_filled(rect.center(), 11., fill);
+            icon.paint(ui, rect, ink, 17.);
+            if hot && insert {
+                shapes.push(Shape::hline(
+                    row.x_range(),
+                    row.bottom() - 0.5,
+                    Stroke::new(2.0_f32, color(t.accent)),
+                ));
+            } else if hot {
+                shapes.push(Shape::rect_filled(row, 6., ink.gamma_multiply(0.10)));
+            }
+            if r.clicked() {
+                self.state.object_action = Some((i, ObjectAction::Table(action)));
+            }
+            r.on_hover_text(tip);
+        }
+    }
+
     fn quoted(&mut self, ui: &mut Ui, i: usize) {
         let t = self.t;
         let b = &self.rows[i];
@@ -1371,14 +1450,25 @@ impl Page<'_> {
             }
             return;
         };
-        let width = ui.available_width();
-        let w = if p.width == 0 {
+        let width = ui.available_width().max(1.);
+        let start = ui.cursor().min;
+        let resize_id = ui.id().with(("resize-image", i));
+        let at = self.rows[i].range.start;
+        let resizable = !self.readonly && (at == 0 || self.doc.text[..at].ends_with('\n'));
+        // Preview against the original source until release, so one drag is one undo.
+        let resizing = resizable
+            && (ui.ctx().is_being_dragged(resize_id)
+                || ui.ctx().drag_stopped_id() == Some(resize_id));
+        let mut preview = p;
+        if resizing && let Some(pos) = ui.ctx().pointer_interact_pos() {
+            preview.width = p.drag_width((pos.x - start.x) / width);
+        }
+        let w = if preview.width == 0 {
             size.x.min(width)
         } else {
-            width * f32::from(p.width) / 100.
+            width * f32::from(preview.width) / 100.
         };
         let size = size * (w / size.x);
-        let start = ui.cursor().min;
         let dx = match p.side {
             FieldAlign::Left => 0.,
             FieldAlign::Center => (width - w) * 0.5,
@@ -1410,11 +1500,78 @@ impl Page<'_> {
         );
         if !self.readonly {
             let r = ui
-                .interact(rect, ui.id().with(("picture", i)), Sense::click())
+                .interact(rect, ui.id().with(("picture", i, path)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            if r.clicked() {
+            if r.clicked() || resizing {
+                r.request_focus();
+                self.state.active = Some(i);
+                self.state.caret = at;
+                self.state.edit_id = Some(r.id);
+                self.state.focus_caret = None;
+                self.state.selection = None;
+            }
+            if r.double_clicked() {
                 self.state.object_action = Some((i, ObjectAction::Edit));
             }
+            let selected = r.has_focus() && self.state.active == Some(i);
+            let accent = color(self.t.accent);
+            if selected || resizing {
+                ui.painter().rect_stroke(
+                    rect,
+                    2.,
+                    Stroke::new(2.0_f32, accent),
+                    StrokeKind::Outside,
+                );
+            }
+            if resizable {
+                let left = p.side == FieldAlign::Right;
+                let corner = if left {
+                    rect.left_bottom()
+                } else {
+                    rect.right_bottom()
+                };
+                let handle = Rect::from_center_size(corner, Vec2::splat(22.));
+                let grip = ui
+                    .interact(handle, resize_id, Sense::click_and_drag())
+                    .on_hover_and_drag_cursor(if left {
+                        CursorIcon::ResizeNeSw
+                    } else {
+                        CursorIcon::ResizeNwSe
+                    });
+                if selected || r.hovered() || grip.hovered() || resizing {
+                    let painter = ui.painter();
+                    painter.circle(
+                        corner,
+                        6.,
+                        accent,
+                        Stroke::new(2.0_f32, color(self.t.paper)),
+                    );
+                    if resizing {
+                        let badge = Rect::from_center_size(rect.center(), vec2(56., 26.));
+                        painter.rect_filled(badge, 8., accent);
+                        painter.text(
+                            badge.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{}%", preview.width),
+                            ui::semi(13.),
+                            self.t.on_accent(),
+                        );
+                    }
+                }
+                if grip.drag_stopped_by(PointerButton::Primary) && preview != p {
+                    self.change = Some(preview.apply(&self.doc.text, at));
+                }
+                grip.on_hover_text(if self.et {
+                    "Lohista pildi suuruse muutmiseks"
+                } else {
+                    "Drag to resize image"
+                });
+            }
+            r.on_hover_text(if self.et {
+                "Topeltklõps avab pildi sätted · Del kustutab pildi"
+            } else {
+                "Double-click for image settings · Del removes the image"
+            });
         }
     }
     fn image_media(&self, path: &str) -> Option<Media> {
@@ -1657,6 +1814,10 @@ impl Page<'_> {
                 self.checkbox_glyphs(ui, i, &out.galley, out.galley_pos);
             }
             if out.response.changed() {
+                if matches!(b.kind, Kind::Cell { .. }) && text.ends_with(' ') {
+                    self.state.cell_spaces =
+                        Some((i, text.len() - text.trim_end_matches(' ').len()));
+                }
                 self.change = Some(b.edit(&self.doc.text, &text));
             }
             if out.response.has_focus() {

@@ -102,6 +102,23 @@ impl Block {
             self.spans.last().map_or(self.range.end, |s| s.src.end)
         }
     }
+    // A Markdown parser trims cell padding. Retain only the spaces that the
+    // user just typed, leaving any pre-existing alignment padding hidden.
+    pub fn restore_cell_spaces(&mut self, source: &str, count: usize) {
+        if !matches!(self.kind, Kind::Cell { .. }) {
+            return;
+        }
+        let at = self
+            .closing_end
+            .or_else(|| self.spans.last().map(|s| s.src.end))
+            .unwrap_or(self.range.start);
+        if let Some(spaces) = source.get(at..at + count)
+            && spaces.bytes().all(|b| b == b' ')
+        {
+            self.push(spaces, at..at + count, Mark::default());
+        }
+    }
+
     // Apply just the changed visible text. Delimiters, URLs and untouched source spelling survive.
     pub fn edit(&self, source: &str, next: &str) -> String {
         let prefix: usize = self
@@ -203,11 +220,12 @@ pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
                 _ => {}
             }
         }
+        let indent = lists.len();
         let make = |kind, pre: String| Block {
             kind,
             range: r.clone(),
             prefix: pre,
-            indent: lists.len(),
+            indent,
             quote: quotes.first().copied(),
             group: if quotes.is_empty() { 0 } else { group },
             ..Block::default()
@@ -285,6 +303,20 @@ pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
                     }
                     _ => "•".into(),
                 };
+                // Empty items have no Text event. Consume their marker here,
+                // or it can leak onto the next paragraph and lose its number.
+                let raw = &source[r.clone()];
+                let marker = raw.trim();
+                if matches!(marker, "-" | "+" | "*")
+                    || marker
+                        .strip_suffix(['.', ')'])
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+                {
+                    let at = r.start + raw.split(['\r', '\n']).next().unwrap().len();
+                    let mut row = make(Kind::Body, std::mem::take(&mut prefix));
+                    row.range = at..at;
+                    rows.push(row);
+                }
             }
             Event::Start(Tag::BlockQuote(k)) => {
                 flush(&mut active, &mut rows);
@@ -460,6 +492,7 @@ pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
                 Kind::Rule | Kind::Cell { .. } | Kind::Code(_) | Kind::Image(_) | Kind::Heading(_)
             )
             || b.task.is_some()
+            || (b.indent > 0 && !b.prefix.is_empty() && b.range.is_empty())
     });
     // One paragraph break is two line endings. CommonMark collapses
     // consecutive breaks, but each empty paragraph needs its own caret.
@@ -616,6 +649,43 @@ pub fn update_literal(rows: &mut [Block], ix: usize, old: &str, next: &str) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_items_keep_their_own_numbers_and_caret() {
+        for nl in ["\n", "\r\n"] {
+            for delim in [".", ")"] {
+                let before = format!("3{delim} Kolm{nl}4{delim} Neli{nl}5{delim} ");
+                let md = format!("{before}{nl}{nl}### Järgmine");
+                let rows = parse(&md);
+                assert_eq!(rows.len(), 4, "{rows:?}");
+                assert_eq!(rows[2].prefix, "5.");
+                assert_eq!(rows[2].range.start, before.len());
+                assert_eq!(rows[3].prefix, "");
+                assert_eq!(
+                    rows[2].edit(&md, "Viis"),
+                    format!("{before}Viis{nl}{nl}### Järgmine")
+                );
+            }
+        }
+        let rows = parse("1. Üks\n   1. Esimene\n   2. ");
+        assert_eq!((rows[2].prefix.as_str(), rows[2].indent), ("2.", 2));
+    }
+
+    #[test]
+    fn typing_spaces_in_cells_excludes_markdown_padding() {
+        for text in ["Uus", "**Uus**"] {
+            let md = format!("| A | B |\n| --- | --- |\n| {text}   | Kaks |");
+            let mut rows = parse(&md);
+            let next = rows[2].edit(&md, "Uus ");
+            rows = parse(&next);
+            rows[2].restore_cell_spaces(&next, 1);
+            assert_eq!(rows[2].text, "Uus ");
+            assert_eq!(
+                rows[2].edit(&next, "Uus rida"),
+                md.replace("   | Kaks", " rida   | Kaks")
+            );
+        }
+    }
+
     #[test]
     fn consecutive_paragraphs_survive_typing_and_reparse() {
         for nl in ["\n", "\r\n"] {

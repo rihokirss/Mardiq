@@ -344,9 +344,9 @@ impl App {
                 next.insert_str(at, &format!("{nl}{nl}{raw}"));
                 self.formatted(next, at + 2 * nl.len());
             }
-            Header => {
+            Table(action) => {
                 if let Some(table) = crate::tables::Selection::at(&self.rows, ix) {
-                    self.change_table(&table, crate::tables::Action::Header);
+                    self.change_table(&table, action);
                 }
             }
             Edit => match &b.kind {
@@ -983,10 +983,8 @@ impl App {
                             p.width = if auto { 0 } else { 60 };
                         }
                         if !auto {
-                            ui.add(
-                                Slider::new(&mut p.width, 10..=if p.wrap { 75 } else { 100 })
-                                    .suffix("%"),
-                            );
+                            let max = p.max_width();
+                            ui.add(Slider::new(&mut p.width, 10..=max).suffix("%"));
                         }
                     });
                 }

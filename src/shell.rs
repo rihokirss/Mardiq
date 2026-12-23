@@ -1204,6 +1204,10 @@ fn language_switch(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> O
     chosen
 }
 
+fn pdf_label(ui: &mut Ui, t: &Theme, text: &str) {
+    ui.label(RichText::new(text).font(ui::semi(14.)).color(color(t.ink)));
+}
+
 fn logo_picker(
     ui: &mut Ui,
     t: &Theme,
@@ -1231,7 +1235,7 @@ fn logo_picker(
     let mut error = None;
     let compact = ui.available_width() < 440.;
     ui.horizontal(|ui| {
-        ui::caption(ui, t, l("Logo", "Logo"));
+        pdf_label(ui, t, "Logo");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = ui::button(
                 ui,
@@ -1372,13 +1376,13 @@ fn logo_picker(
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(name) = &saved {
-                    ui.add(Label::new(RichText::new(name).font(ui::semi(13.5))).truncate())
+                    ui.add(Label::new(RichText::new(name).font(ui::semi(14.))).truncate())
                         .on_hover_text(l("Salvestatud selles arvutis", "Saved on this computer"));
                 } else {
                     ui.add(
                         TextEdit::singleline(logo)
                             .margin(Margin::symmetric(10, 7))
-                            .font(ui::sans(13.5))
+                            .font(ui::sans(14.))
                             .desired_width(f32::INFINITY)
                             .hint_text(l(
                                 "Pildifail dokumendi kaustas",
@@ -1458,8 +1462,9 @@ fn pdf_fields(
     media: &mut MediaCache,
 ) -> Option<anyhow::Error> {
     let l = |a: &'static str, b: &'static str| if et { a } else { b };
-    let label = |ui: &mut Ui, s: &str| {
-        ui.label(RichText::new(s).font(ui::semi(12.5)).color(t.muted()));
+    let section = |ui: &mut Ui, text: &str| {
+        ui.add_space(14.);
+        ui.label(RichText::new(text).font(ui::semi(16.)).color(color(t.ink)));
     };
     let field = |ui: &mut Ui, value: &mut String, rows: usize, align: Align| {
         ui.add(
@@ -1467,17 +1472,22 @@ fn pdf_fields(
                 .desired_rows(rows)
                 .horizontal_align(align)
                 .margin(Margin::symmetric(10, 7))
-                .font(ui::sans(13.5))
+                .font(ui::sans(14.))
                 .desired_width(f32::INFINITY),
         );
     };
-    ui.spacing_mut().item_spacing.y = 6.;
-    ui.spacing_mut().interact_size.y = 29.;
+    let column_gap = if ui.available_width() >= 620. {
+        14.
+    } else {
+        8.
+    };
+    ui.spacing_mut().item_spacing = vec2(column_gap, 6.);
+    ui.spacing_mut().interact_size.y = 30.;
     ui.spacing_mut().button_padding = vec2(10., 5.);
     let stacked = ui.available_width() < 545.;
     let options = |ui: &mut Ui, i: usize, settings: &mut pdf::Settings| match i {
         0 => {
-            label(ui, l("Stiil", "Style"));
+            pdf_label(ui, t, l("Stiil", "Style"));
             let old = settings.style.clone();
             ComboBox::from_id_salt("pdf-theme")
                 .width(ui.available_width())
@@ -1492,7 +1502,7 @@ fn pdf_fields(
             }
         }
         1 => {
-            label(ui, l("Kujundus", "Layout"));
+            pdf_label(ui, t, l("Kujundus", "Layout"));
             let standard = l("Tavaline", "Standard");
             let report = l("Seletuskiri", "Report");
             let layout = ComboBox::from_id_salt("pdf-layout")
@@ -1509,7 +1519,7 @@ fn pdf_fields(
         }
         _ => {
             if !stacked {
-                label(ui, l("Esimene leht", "First page"));
+                pdf_label(ui, t, l("Esimene leht", "First page"));
             }
             ui.checkbox(&mut settings.cover, l("Tiitelleht", "Cover page"))
                 .on_hover_text(l(
@@ -1529,8 +1539,7 @@ fn pdf_fields(
             }
         });
     }
-    ui.add_space(9.);
-    ui.label(RichText::new(l("Päis", "Header")).font(ui::semi(15.)));
+    section(ui, l("Päis", "Header"));
     let header_labels = if settings.report {
         [
             l("Töö andmed", "Job details"),
@@ -1556,7 +1565,8 @@ fn pdf_fields(
             let current = side.unwrap_or(defaults[i]);
             let selected = choices.iter().position(|&a| a == current).unwrap();
             col.horizontal(|ui| {
-                label(ui, labels[i]);
+                ui.spacing_mut().item_spacing.x = 6.;
+                pdf_label(ui, t, labels[i]);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let items = [
                         (Icon::AlignLeft, l("Joonda vasakule", "Align left")),
@@ -1600,9 +1610,9 @@ fn pdf_fields(
         &header_labels,
         3,
     );
+    ui.add_space(4.);
     let logo_error = logo_picker(ui, t, et, &mut settings.logo, dir, media).err();
-    ui.add_space(9.);
-    ui.label(RichText::new(l("Jalus", "Footer")).font(ui::semi(15.)));
+    section(ui, l("Jalus", "Footer"));
     fields(
         ui,
         &mut settings.footer,
@@ -1616,7 +1626,7 @@ fn pdf_fields(
             "{page}  lehekülje number      ·      {pages}  lehekülgede arv",
             "{page}  page number      ·      {pages}  total pages",
         ))
-        .font(ui::sans(12.5))
+        .font(ui::sans(12.))
         .color(t.muted()),
     );
 
@@ -1665,12 +1675,15 @@ impl App {
         };
         let mut logo_error = None;
         modal(ctx, t, "export-pdf", width, |ui| {
+            ui.style_mut()
+                .text_styles
+                .insert(TextStyle::Button, ui::sans(14.));
             ui.horizontal(|ui| {
-                title(ui, l("Ekspordi PDF-iks", "Export PDF"));
+                ui.heading(l("Ekspordi PDF-iks", "Export PDF"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new("A4   ·   210 × 297 mm")
-                            .font(ui::sans(12.5))
+                            .font(ui::sans(12.))
                             .color(t.muted()),
                     );
                 });

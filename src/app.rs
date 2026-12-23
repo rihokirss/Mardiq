@@ -807,6 +807,17 @@ impl App {
         };
         let Some(b) = self.rows.get(ix) else { return };
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if matches!(b.kind, Kind::Image(_)) {
+            if key(Key::Delete) {
+                if let Some(id) = self.reading.edit_id {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                self.delete_object(ix);
+            } else if key(Key::Enter) {
+                self.object_action(ix, reader::ObjectAction::Edit);
+            }
+            return;
+        }
         if b.indent > 0 && !matches!(b.kind, Kind::Cell { .. }) {
             let outdent = ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab));
             if outdent || key(Key::Tab) {
@@ -889,7 +900,16 @@ impl App {
             format!("{indent}- [ ] ")
         } else if b.indent > 0 {
             if let Ok(n) = b.prefix.trim_end_matches('.').parse::<u64>() {
-                format!("{indent}{}. ", n + 1)
+                let delim = if line_text
+                    .trim_start()
+                    .trim_start_matches(|c: char| c.is_ascii_digit())
+                    .starts_with(')')
+                {
+                    ')'
+                } else {
+                    '.'
+                };
+                format!("{indent}{}{delim} ", n + 1)
             } else {
                 format!("{indent}- ")
             }
@@ -935,7 +955,13 @@ impl App {
                 ix,
                 Block {
                     range: at..at,
-                    prefix: if listed { "•".into() } else { String::new() },
+                    prefix: if !listed {
+                        String::new()
+                    } else if let Some(number) = prefix.trim().strip_suffix(['.', ')']) {
+                        format!("{number}.")
+                    } else {
+                        "•".into()
+                    },
                     indent: if listed { level.max(1) } else { 0 },
                     quote,
                     group,
@@ -1220,6 +1246,7 @@ impl App {
         page.state.focus_visible = false;
         let expression = page.expression;
         let change = page.change.take();
+        let cell_spaces = page.state.cell_spaces.take();
         if let Some((ix, action)) = page.state.object_action.take() {
             self.object_action(ix, action);
             return;
@@ -1235,6 +1262,11 @@ impl App {
             // TextEdit's cursor already refers to the new text. Resolve it
             // against the new spans before the next frame handles Enter.
             self.reparse();
+            if let Some((i, count)) = cell_spaces
+                && let Some(cell) = Arc::make_mut(&mut self.rows).get_mut(i)
+            {
+                cell.restore_cell_spaces(&self.doc.text, count);
+            }
             if let Some(id) = self.reading.edit_id
                 && ui.memory(|m| m.has_focus(id))
                 && let Some(cursor) =

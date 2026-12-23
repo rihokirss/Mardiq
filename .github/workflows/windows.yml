@@ -54,6 +54,13 @@ jobs:
         run: |
           $version = '${{ steps.package.outputs.version }}'
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag $env:GITHUB_REF_NAME does not match version $version" }
+          # Publishing all platforms together through GitHub also creates a tag push.
+          # Keep the tested, signed assets of that release intact.
+          $published = gh release view $env:GITHUB_REF_NAME --json isDraft --jq '.isDraft'
+          if ($LASTEXITCODE -eq 0 -and $published -eq 'false') {
+            Write-Host "Release $env:GITHUB_REF_NAME is already published."
+            exit 0
+          }
           if (!$env:MARDIQ_SIGNING_KEY) { throw 'MARDIQ_SIGNING_KEY is not configured' }
           node scripts/release-sign.mjs $version dist/mardiq.exe dist/Mardiq-setup-x64.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
