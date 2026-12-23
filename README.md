@@ -4,9 +4,19 @@ Mardiq is a native Rust Markdown reader and editor for Windows 11 x64. Open a Ma
 
 You can also open Markdown files from [SuperCommander](https://github.com/rihokirss/SuperCommander), a dual-pane file manager for Windows. [Set up the integration](#supercommander) to read with F3 and edit with F4.
 
+**[Download for Windows x64](https://github.com/rihokirss/Mardiq/releases/latest/download/Mardiq-setup-x64.exe)** · [Portable executable](https://github.com/rihokirss/Mardiq/releases/latest/download/mardiq.exe) · [Release notes](https://github.com/rihokirss/Mardiq/releases/latest)
+
+## Screenshots
+
+![Mardiq editing the handbook with the document outline, formatting ribbon, tip and keyboard shortcut table](docs/screenshots/document.png)
+
+| Reading in dark mode | Searching Markdown source | Choosing a reading style |
+| --- | --- | --- |
+| [![Rust code, a Mermaid flowchart and an equation](docs/screenshots/reading.png)](docs/screenshots/reading.png) | [![Markdown source with a highlighted search result](docs/screenshots/source.png)](docs/screenshots/source.png) | [![The five reading styles alongside the handbook](docs/screenshots/styles.png)](docs/screenshots/styles.png) |
+
 ## Run
 
-Open the portable executable in **dist/mardiq.exe**, or run **dist/Mardiq-setup-x64.exe** to register .md and .markdown. The finish page offers to open Mardiq in Windows Default apps if either file type still needs to be assigned to Mardiq. Starting without a file opens an editable handbook. Drop a Markdown file on the window to open it. The window reopens at the size and position where it was closed, and each file reopens at the place where it was last read. The three-dot menu contains New document, recent files, Save a copy and language.
+Run **mardiq.exe** directly or use **Mardiq-setup-x64.exe** to register `.md` and `.markdown` files. The finish page offers to open Mardiq in Windows Default apps if either file type still needs to be assigned to Mardiq. Starting without a file opens an editable handbook. Drop a Markdown file on the window to open it. The window reopens at the size and position where it was closed, and each file reopens at the place where it was last read. The three-dot menu contains New document, recent files, Save a copy and language.
 
 One bar holds the document name, the Document/Source switch, Save, reading view, find, focus and reading styles. Existing files open in reading view, which hides the formatting ribbon and ignores typing. Select **Edit** or press F4 to edit. Find is case-insensitive, marks every match in both views and steps through them with Enter and Shift+Enter.
 
