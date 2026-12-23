@@ -249,6 +249,52 @@ fn mark_hits(
     }
     j.sections = out;
 }
+// A document row includes extra leading. Fit the caret to the adjacent
+// font's ascent and descent instead of filling the space between lines.
+fn caret_rect(galley: &Galley, cursor: CCursor) -> Rect {
+    let pos = galley.layout_from_cursor(cursor);
+    let mut rect = galley.pos_from_layout_cursor(&pos);
+    if let Some(row) = galley.rows.get(pos.row)
+        && let Some(glyph) = row.glyphs.get(pos.column.saturating_sub(1))
+    {
+        rect.min.y = row.pos.y + glyph.pos.y - glyph.font_ascent;
+        rect.max.y = rect.min.y + glyph.font_height;
+    }
+    rect
+}
+
+pub fn document_edit(ui: &mut Ui, edit: TextEdit<'_>) -> text_edit::TextEditOutput {
+    let style = ui.visuals().text_cursor.clone();
+    ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
+    ui.visuals_mut().text_cursor.blink = false;
+    let out = edit.show(ui);
+    ui.visuals_mut().text_cursor = style;
+    if out.response.has_focus()
+        && ui.input(|i| i.focused)
+        && let Some(range) = out.cursor_range
+    {
+        let now = ui.input(|i| i.time);
+        let id = out.response.id.with("caret-blink");
+        let reset = out.response.changed() || out.response.gained_focus();
+        let elapsed = ui.data_mut(|data| {
+            let last = data.get_temp_mut_or_insert_with(id, || (range.primary, now));
+            if last.0 != range.primary || reset {
+                *last = (range.primary, now);
+            }
+            now - last.1
+        });
+        let origin = out.galley_pos.to_vec2() - vec2(out.galley.rect.left(), 0.);
+        let rect = caret_rect(&out.galley, range.primary).translate(origin);
+        text_selection::visuals::paint_text_cursor(
+            ui,
+            &ui.painter_at(out.text_clip_rect.expand(1.)),
+            rect,
+            elapsed,
+        );
+    }
+    out
+}
+
 pub fn cursor(ctx: &Context, id: Id, from: usize, to: usize) {
     let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
     state.cursor.set_char_range(Some(CCursorRange::two(
@@ -638,7 +684,8 @@ impl Page<'_> {
             return;
         }
         let mut s = String::new();
-        let r = ui.add(
+        let r = document_edit(
+            ui,
             TextEdit::multiline(&mut s)
                 .frame(Frame::NONE)
                 .margin(Vec2::ZERO)
@@ -654,7 +701,8 @@ impl Page<'_> {
                     .font(font)
                     .color(t.faint()),
                 ),
-        );
+        )
+        .response;
         if ui.memory(|m| m.focused().is_none()) {
             r.request_focus();
         }
@@ -1219,15 +1267,17 @@ impl Page<'_> {
                 j.wrap.max_width = w;
                 ui.fonts_mut(|f| f.layout_job(j))
             };
-            let out = TextEdit::multiline(&mut text)
-                .id(id)
-                .frame(Frame::NONE)
-                .margin(Vec2::ZERO)
-                .desired_rows(1)
-                .desired_width(f32::INFINITY)
-                .horizontal_align(align)
-                .layouter(&mut lay)
-                .show(ui);
+            let out = document_edit(
+                ui,
+                TextEdit::multiline(&mut text)
+                    .id(id)
+                    .frame(Frame::NONE)
+                    .margin(Vec2::ZERO)
+                    .desired_rows(1)
+                    .desired_width(f32::INFINITY)
+                    .horizontal_align(align)
+                    .layouter(&mut lay),
+            );
             self.state.track_selection(&out.response);
             decorate(ui.painter(), &out.galley, out.galley_pos);
             if out.response.changed() {
@@ -1434,6 +1484,73 @@ impl Page<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_a_word_after_a_space_survives_relayout() {
+        let ctx = Context::default();
+        ui::fonts(&ctx);
+        let theme = Theme::all().remove(0);
+        let mut doc = Document::new("test".into(), "Tere".into());
+        let mut reading = Reading {
+            focus_caret: Some((0, 4)),
+            ..Default::default()
+        };
+        let mut media = MediaCache::new(ctx.clone());
+        let mut syntax = Highlighter::default();
+        for ch in ["", " ", "õ", "u", "n", ""] {
+            let input = RawInput {
+                events: if ch.is_empty() {
+                    vec![]
+                } else {
+                    vec![Event::Text(ch.into())]
+                },
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                let rows = crate::markdown::parse(&doc.text);
+                let mut page = Page {
+                    rows: &rows,
+                    doc: &doc,
+                    t: &theme,
+                    media: &mut media,
+                    syntax: &mut syntax,
+                    state: &mut reading,
+                    readonly: false,
+                    specimen: false,
+                    et: false,
+                    change: None,
+                    expression: None,
+                };
+                page.render(ui);
+                if let Some(next) = page.change {
+                    doc.replace(next);
+                }
+            });
+        }
+        assert_eq!(doc.text.as_str(), "Tere õun");
+        assert_eq!(reading.caret, doc.text.len());
+    }
+
+    #[test]
+    fn caret_follows_font_instead_of_line_spacing() {
+        let ctx = Context::default();
+        ui::fonts(&ctx);
+        let mut theme = Theme::all().remove(0);
+        theme.leading = 2.;
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            for b in crate::markdown::parse("Tere\n\n# Pealkiri") {
+                let j = job(&ctx, &b, &theme, &b.text);
+                let gal = ui.fonts_mut(|f| f.layout_job(j));
+                let caret = caret_rect(&gal, gal.end());
+                let glyph = &gal.rows[0].glyphs[0];
+                assert!((caret.height() - glyph.font_height).abs() < 0.01);
+                assert!(caret.top() < glyph.pos.y && caret.bottom() > glyph.pos.y);
+                if matches!(b.kind, Kind::Body) {
+                    assert!(caret.height() < gal.size().y);
+                }
+            }
+        });
+    }
 
     #[test]
     fn drag_selection_scrolls_at_edges_and_with_wheel() {

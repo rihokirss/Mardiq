@@ -49,6 +49,8 @@ pub struct Block {
     pub range: Range<usize>,
     pub text: String,
     pub spans: Vec<Span>,
+    /// End of a final inline construct, including its closing delimiters.
+    pub closing_end: Option<usize>,
     pub indent: usize,
     pub prefix: String,
     pub quote: Option<Quote>,
@@ -58,6 +60,7 @@ pub struct Block {
 }
 impl Block {
     fn push(&mut self, s: &str, src: Range<usize>, mark: Mark) {
+        self.closing_end = None;
         let start = self.text.len();
         self.text.push_str(s);
         self.spans.push(Span {
@@ -117,6 +120,9 @@ impl Block {
         let old_end = self.text.len() - suffix;
         let mut out = source.to_owned();
         let mut at = self.location(source, prefix, false);
+        if prefix == self.text.len() && added.starts_with(' ') {
+            at = self.closing_end.unwrap_or(at);
+        }
         for span in self.spans.iter().rev() {
             let lo = prefix.max(span.shown.start);
             let hi = old_end.min(span.shown.end);
@@ -287,6 +293,9 @@ pub fn parse(source: &str) -> Vec<Block> {
             Event::End(
                 TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link,
             ) => {
+                if let Some(b) = &mut active {
+                    b.closing_end = Some(r.end);
+                }
                 marks.pop();
             }
             Event::Rule => {
@@ -371,12 +380,32 @@ pub fn parse(source: &str) -> Vec<Block> {
                 };
                 let b = active.get_or_insert_with(|| make(Kind::Body, std::mem::take(&mut prefix)));
                 b.range.end = b.range.end.max(r.end);
+                let code = m.code;
                 b.push(&s, sr, m);
+                if code {
+                    b.closing_end = Some(r.end);
+                }
             }
             _ => {}
         }
     }
     flush(&mut active, &mut rows);
+    // Markdown omits spaces at the end of a block. Keep them addressable so
+    // the next keystroke lands after them, even after a full reparse.
+    for b in &mut rows {
+        if matches!(b.kind, Kind::Body | Kind::Heading(_))
+            && let Some(last) = b.spans.last()
+        {
+            let start = b.closing_end.unwrap_or(last.src.end);
+            let tail = &source[start..];
+            let spaces = tail.len() - tail.trim_start_matches(' ').len();
+            if spaces > 0 && (spaces == tail.len() || tail[spaces..].starts_with(['\r', '\n'])) {
+                let end = start + spaces;
+                b.push(&source[start..end], start..end, Mark::default());
+                b.range.end = b.range.end.max(end);
+            }
+        }
+    }
     rows.retain(|b| {
         !b.text.is_empty()
             || matches!(
@@ -477,6 +506,9 @@ pub fn update_literal(rows: &mut [Block], ix: usize, old: &str, next: &str) -> b
     };
     for b in &mut rows[ix + 1..] {
         shift(&mut b.range);
+        if let Some(end) = &mut b.closing_end {
+            *end = end.saturating_add_signed(delta);
+        }
         for span in &mut b.spans {
             shift(&mut span.src)
         }
@@ -489,6 +521,30 @@ pub fn update_literal(rows: &mut [Block], ix: usize, old: &str, next: &str) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typing_after_trailing_spaces_keeps_word_boundaries() {
+        for line in [
+            "Kõik",
+            "## Kõik",
+            "- Kõik",
+            "> Kõik",
+            "**Kõik**",
+            "[Kõik](url)",
+            "`Kõik`",
+            "Kõik!",
+        ] {
+            for ending in ["", "\r\n\r\nNext"] {
+                let mut md = format!("{line}{ending}");
+                for suffix in [" ", "  ", "  hästi"] {
+                    let b = &parse(&md)[0];
+                    md = b.edit(&md, &format!("{}{}", b.text.trim_end(), suffix));
+                    assert_eq!(md, format!("{line}{suffix}{ending}"));
+                    assert!(parse(&md)[0].text.ends_with(suffix), "{md:?}");
+                }
+            }
+        }
+        assert_eq!(parse("a  \nb")[0].text, "a\nb");
+    }
     #[test]
     fn edit_link_with_unicode() {
         let md = "## A **paks** ja [vaata õuna😀](./p.md)\r\n";

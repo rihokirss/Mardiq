@@ -1064,15 +1064,19 @@ impl App {
         };
         let mut view = self.doc.text.as_str();
         let buffer: &mut dyn TextBuffer = if self.read_only { &mut view } else { &mut s };
-        let o = TextEdit::multiline(buffer)
+        let edit = TextEdit::multiline(buffer)
             .id(id)
             .frame(Frame::NONE)
             .margin(Vec2::ZERO)
             .desired_width(f32::INFINITY)
             .desired_rows(12)
             .lock_focus(true)
-            .layouter(&mut lay)
-            .show(ui);
+            .layouter(&mut lay);
+        let o = if self.read_only {
+            edit.show(ui)
+        } else {
+            reader::document_edit(ui, edit)
+        };
         self.reading.track_selection(&o.response);
         if let Some((ch, hit)) = reveal {
             let line = o
