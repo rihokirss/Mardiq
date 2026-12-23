@@ -18,7 +18,7 @@ You can also open Markdown files from [SuperCommander](https://github.com/rihoki
 
 ## Run
 
-**Linux** requires an x86-64 desktop with glibc 2.35 or later, OpenGL and X11 or Wayland. Download the AppImage, then run `chmod +x Mardiq-x86_64.AppImage` and `./Mardiq-x86_64.AppImage`. Without FUSE use `./Mardiq-x86_64.AppImage --appimage-extract-and-run`. On Debian or Ubuntu, `sudo apt install ./mardiq_amd64.deb` installs the app, launcher and Markdown file association. Download new Linux versions from Releases.
+**Linux** requires an x86-64 desktop with glibc 2.35 or later, OpenGL and X11 or Wayland. Download the AppImage, then run `chmod +x Mardiq-x86_64.AppImage` and `./Mardiq-x86_64.AppImage`. Without FUSE use `./Mardiq-x86_64.AppImage --appimage-extract-and-run`. On Debian or Ubuntu, `sudo apt install ./mardiq_amd64.deb` installs the app, launcher and Markdown file association. To update on Debian or Ubuntu, download the latest `mardiq_amd64.deb` and run the same command again. The package does not add an APT repository. For AppImage, replace the previous file with the new release and make it executable.
 
 **Windows** users can run **mardiq.exe** directly or use **Mardiq-setup-x64.exe** to register `.md` and `.markdown` files. The finish page offers to open Mardiq in Windows Default apps if either file type still needs to be assigned to Mardiq.
 
@@ -44,14 +44,19 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 | Ctrl+Shift+M | Switch between document and source |
 | Ctrl+B / Ctrl+I / Ctrl+K | Bold / italic / link |
 | Ctrl+Alt+0 through 6 | Paragraph or heading level |
-| Ctrl+E | Switch between reading and editing |
+| F4 or Ctrl+E | Switch between reading and editing |
 | Ctrl+plus / Ctrl+minus / Ctrl+0 | Zoom in / out / reset |
 | Ctrl+F | Find in the document |
 | Enter / Shift+Enter, F3 / Shift+F3 | Next / previous match |
 | Backspace at the start of a paragraph | Join it to the paragraph above |
 | Ctrl+Z / Ctrl+Y | Undo / redo in either view |
 | F11 / F10 | Focus mode / close |
-| F4 | Edit a writable document opened for viewing |
+
+## Page view
+
+The two icons next to zoom on the status bar switch between continuous text and A4 pages. Page view uses the PDF layout engine and the document’s saved print settings. It shows headers, footers, automatic page breaks and page numbers. Press **F4** to switch between reading and editing. Click a heading, paragraph or table cell to type directly on the page. Pages reflow in the background. Use continuous view for image, diagram and other object tools.
+
+![Editing text and tables on an A4 page](docs/screenshots/page-view.png)
 
 ## Editing objects
 

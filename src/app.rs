@@ -1,5 +1,7 @@
 #[path = "objects.rs"]
 mod objects;
+#[path = "pages.rs"]
+mod pages;
 #[path = "ribbon.rs"]
 mod ribbon;
 #[path = "shell.rs"]
@@ -244,6 +246,7 @@ pub struct App {
     media: MediaCache,
     syntax: Highlighter,
     reading: Reading,
+    pages: pages::PageView,
     source: bool,
     source_job: Option<SourceJob>,
     read_only: bool,
@@ -309,6 +312,7 @@ impl App {
             theme: t,
             applied: None,
             reading: Reading::default(),
+            pages: Default::default(),
             source: false,
             source_job: None,
             read_only: doc.opens_in_reading_view(args.view),
@@ -395,6 +399,7 @@ impl App {
                 }
                 ("source", _) => self.source = true,
                 ("read", _) => self.read_only = true,
+                ("pages", _) => self.pages.enabled = true,
                 ("gallery", _) => self.gallery = true,
                 ("editor", _) => {
                     self.gallery = true;
@@ -601,6 +606,7 @@ impl App {
         self.doc = doc;
         self.theme = self.prefs.for_doc(&self.doc.key(), self.dark);
         self.reading = Reading::default();
+        self.pages = Default::default();
         self.insert_at = None;
         self.reading.go(0, Jump::Top);
         self.source_cursor = None;
@@ -744,6 +750,10 @@ impl App {
         self.read_only = reading;
         self.source_cursor = None;
         self.reading.switch_mode(reading);
+        if self.show_pages() {
+            self.pages.reset_input();
+            self.reading.focus_visible = false;
+        }
     }
     fn close_find(&mut self) {
         self.find = false;
@@ -1101,14 +1111,11 @@ impl App {
         if key(ctrl | Modifiers::SHIFT, Key::M) {
             self.toggle_source();
         }
-        if key(ctrl, Key::E) {
+        if key(ctrl, Key::E) || key(Modifiers::NONE, Key::F4) {
             self.set_reading(!self.read_only);
         }
         if key(Modifiers::NONE, Key::F11) {
             self.focus = !self.focus;
-        }
-        if key(Modifiers::NONE, Key::F4) && self.read_only {
-            self.set_reading(false);
         }
         // egui-winit consumes Ctrl+V key-down even when the clipboard has
         // no text. Its key-up still reaches us for bitmap-only pastes.
@@ -1132,6 +1139,9 @@ impl App {
             if !self.source && self.object_keys(ctx) {
                 return;
             }
+        }
+        if self.show_pages() && self.page_arrows(ctx) {
+            return;
         }
         self.block_keys(ctx);
         if !self.read_only {
@@ -1268,6 +1278,9 @@ impl App {
     fn content(&mut self, ui: &mut Ui, t: &Theme) {
         if self.source && !self.sample {
             return self.source_view(ui, t);
+        }
+        if self.show_pages() {
+            return self.sheets(ui, t);
         }
         let mut page = Page {
             rows: if self.sample {

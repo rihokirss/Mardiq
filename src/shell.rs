@@ -210,7 +210,7 @@ impl App {
                             ui,
                             t,
                             Icon::BookOpen,
-                            self.tr("Lugemisvaade  ·  Ctrl+E", "Reading view  ·  Ctrl+E"),
+                            self.tr("Lugemisvaade  ·  F4", "Reading view  ·  F4"),
                             self.read_only,
                         )
                         .clicked()
@@ -543,6 +543,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 14.;
                     let small = |s: &str, c: Color32| RichText::new(s).size(12.).color(c);
                     zoom_controls(ui, t, self.prefs.et);
+                    if !self.sample {
+                        self.page_switch(ui, t);
+                    }
                     ui.allocate_ui_with_layout(
                         vec2(80., 22.),
                         Layout::right_to_left(Align::Center),
@@ -599,7 +602,7 @@ impl App {
                             }
                         },
                     );
-                    if width >= 480. {
+                    if width >= 610. {
                         let style =
                             ui.add(Label::new(small(&t.name, t.muted())).sense(Sense::click()));
                         if style
@@ -610,7 +613,7 @@ impl App {
                             self.gallery = !self.gallery;
                         }
                     }
-                    if width >= 760. {
+                    if width >= 900. {
                         let minutes = self.words.div_ceil(230).max(1);
                         ui.label(small(
                             &format!("{minutes} min {}", self.tr("lugemist", "read")),
@@ -791,7 +794,10 @@ impl App {
             .show_inside(root, |ui| {
                 let area = ui.max_rect();
                 let width = ui.available_width();
-                let column = (width - 44.).min(t.width).max(180.);
+                let sheets = self.show_pages();
+                let column = (width - 44.)
+                    .min(if sheets { 794. } else { t.width })
+                    .max(180.);
                 let left = ((width - column) * 0.5).floor().max(0.);
                 if !self.focus && !self.read_only && !self.sample {
                     ui.add_space(2.);
@@ -807,9 +813,16 @@ impl App {
                 } else {
                     &self.reading
                 };
+                if sheets {
+                    ui.painter().rect_filled(
+                        ui.available_rect_before_wrap(),
+                        0.,
+                        mix(t.paper, t.ink, if t.dark() { 0.1 } else { 0.065 }),
+                    );
+                }
                 let mut scroll = ScrollArea::vertical()
                     .animated(!reading.selecting(ctx))
-                    .id_salt(("document-scroll", self.source, self.sample))
+                    .id_salt(("document-scroll", self.source, self.sample, sheets))
                     .auto_shrink([false, false]);
                 if let Some(y) = self.capture.as_mut().and_then(|c| c.scroll.take()) {
                     scroll = scroll.vertical_scroll_offset(y);
@@ -821,7 +834,13 @@ impl App {
                         ui.add_space(left);
                         ui.vertical(|ui| {
                             ui.set_width(column);
-                            ui.add_space(if self.focus { 56. } else { 30. });
+                            ui.add_space(if self.focus {
+                                56.
+                            } else if sheets {
+                                18.
+                            } else {
+                                30.
+                            });
                             self.content(ui, t);
                             ui.add_space(tail);
                         });

@@ -14,6 +14,8 @@ macro_rules! icons {
     };
 }
 icons!(
+    Continuous,
+    Sheets,
     PageBreak,
     Indent,
     Outdent,

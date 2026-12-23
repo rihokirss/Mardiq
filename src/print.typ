@@ -78,7 +78,9 @@
   })
 }
 #let inline(runs) = {
-  for r in runs {
+  if runs.len() > 0 { metadata(runs.first().row) }
+  for (i, r) in runs.enumerate() {
+    if r.start > 0 and (i == 0 or runs.at(i - 1).image != none) { metadata(-4 - r.start) }
     let v = if r.image != none {
       if r.math { box(baseline: 18%, image(r.image, height: 1.3em)) }
       else { image(r.image, width: 100%, height: 35mm, fit: "contain") }
@@ -89,6 +91,7 @@
     if r.link != none { v = link(r.link, v) }
     v
   }
+  if runs.len() > 0 { metadata(-1) }
 }
 // Measure the available column beside a picture and split only at word boundaries.
 // Each fragment retains its original link and emphasis.
@@ -102,7 +105,7 @@
   let size = measure(img)
   let gap = 4mm
   let col = area.width - size.width - gap
-  let pieces = runs.map(r => r.text.matches(regex("\S+\s*|\s+")).map(m => (..r, text: m.text))).flatten()
+  let pieces = runs.map(r => r.text.matches(regex("\S+\s*|\s+")).map(m => (..r, text: m.text, start: r.start + r.text.slice(0, m.start).codepoints().len()))).flatten()
   let paragraph(parts) = par(justify: report, inline(parts))
   let lo = 0
   let hi = pieces.len()
@@ -145,12 +148,14 @@
     set text(size: 10pt)
     set par(leading: 0.44em, spacing: 0.55em)
     show outline.entry.where(level: 2): set text(weight: "bold", fill: if report { ink } else { accent })
+    metadata(-2)
     outline(title: none, depth: 3, indent: 0.85em)
+    metadata(-3)
   } else if b.kind == "table" {
     let cells = b.cells.map(inline)
     set text(size: 0.88em)
     set par(leading: 0.47em)
-    let widths = if b.cols == 2 and b.cells.at(1).len() > 0 { (34%, 66%) }
+    let widths = if b.cols == 2 and b.cells.at(1).any(r => r.text != "") { (34%, 66%) }
       else if b.cols == 3 { (28%, 30%, 42%) }
       else if b.cols == 4 and cover { (17%, 20%, 39%, 24%) }
       else { (1fr,) * b.cols }
@@ -168,6 +173,7 @@
         table.cell(breakable: length > 500, c)
       }))
   } else if b.kind == "space" {
+    metadata(b.row); metadata(-1)
     v(1em)
   } else if b.kind == "rule" {
     line(length: 100%, stroke: 0.65pt + rule)

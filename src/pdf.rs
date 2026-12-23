@@ -261,6 +261,13 @@ impl Export {
             self.file.is_none() || path.canonicalize().ok() != self.file,
             "Cannot overwrite the document"
         );
+        let doc = self.layout(theme)?;
+        let pdf =
+            typst_pdf::pdf(&doc, &Default::default()).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        atomic_write(path, &pdf)
+    }
+
+    pub fn layout(&self, theme: &Theme) -> Result<typst_layout::PagedDocument> {
         let mut files = Files {
             theme,
             assets: vec![],
@@ -296,7 +303,7 @@ impl Export {
                     if table != next {
                         break;
                     }
-                    cells.push(self.inline(cell, &mut files)?);
+                    cells.push(self.inline(cell, &mut files, i)?);
                     if cols == 0 && last {
                         cols = cells.len();
                     }
@@ -307,7 +314,9 @@ impl Export {
                 continue;
             }
             let block = match &b.kind {
-                Kind::Body if b.range.is_empty() && b.text.is_empty() => json!({"kind":"space"}),
+                Kind::Body if b.range.is_empty() && b.text.is_empty() => {
+                    json!({"kind":"space","row":i})
+                }
                 Kind::Rule => json!({"kind":"rule"}),
                 Kind::Code(lang) if lang.trim().eq_ignore_ascii_case("mermaid") => {
                     json!({"kind":"image","path":files.add(Media::Diagram(b.text.clone()))?})
@@ -324,7 +333,7 @@ impl Export {
                     json!({"kind":"math","path":files.add(Media::Formula(b.text.clone(),*display))?})
                 }
                 Kind::Heading(n) => {
-                    json!({"kind":"heading","level":n,"number":b.number,"runs":self.inline(b,&mut files)?})
+                    json!({"kind":"heading","level":n,"number":b.number,"runs":self.inline(b,&mut files,i)?})
                 }
                 Kind::PageBreak => json!({"kind":"break"}),
                 Kind::Toc => json!({"kind":"toc"}),
@@ -333,7 +342,7 @@ impl Export {
                         .task
                         .as_ref()
                         .map_or(b.prefix.as_str(), |(_, on)| if *on { "☒" } else { "☐" });
-                    json!({"kind":"body","runs":self.inline(b,&mut files)?,"prefix":prefix,"indent":b.indent,"quote":b.quote.is_some()})
+                    json!({"kind":"body","runs":self.inline(b,&mut files,i)?,"prefix":prefix,"indent":b.indent,"quote":b.quote.is_some()})
                 }
             };
             blocks.push(block);
@@ -363,21 +372,26 @@ impl Export {
             .compile()
             .output
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let pdf =
-            typst_pdf::pdf(&doc, &Default::default()).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        atomic_write(path, &pdf)
+        Ok(doc)
     }
 
-    fn inline(&self, b: &Block, files: &mut Files) -> Result<Vec<Value>> {
-        b.spans.iter().map(|span| {
+    fn inline(&self, b: &Block, files: &mut Files, row: usize) -> Result<Vec<Value>> {
+        let mut offset = 0;
+        let mut parts = b.spans.iter().map(|span| {
             let text=&b.text[span.shown.clone()];
             let m=&span.mark;
             let image = if m.math {Some(files.add(Media::Formula(text.into(),false))?)}
                 else if let Some(path)=&m.image && !path.contains("://") {Some(files.add(self.image(path)?)?)}
                 else {None};
             let link=m.link.as_deref().filter(|s|s.starts_with("https://") || s.starts_with("http://") || s.starts_with("mailto:"));
-            Ok(json!({"text":text,"bold":m.bold,"em":m.italic,"strike":m.strike,"code":m.code,"link":link,"image":image,"math":m.math}))
-        }).collect()
+            let start=offset;
+            offset+=text.chars().count();
+            Ok(json!({"row":row,"start":start,"text":text,"bold":m.bold,"em":m.italic,"strike":m.strike,"code":m.code,"link":link,"image":image,"math":m.math}))
+        }).collect::<Result<Vec<_>>>()?;
+        if parts.is_empty() {
+            parts.push(json!({"row":row,"start":0,"text":"","image":null,"code":false,"bold":false,"em":false,"strike":false,"link":null}));
+        }
+        Ok(parts)
     }
 }
 struct Files<'a> {

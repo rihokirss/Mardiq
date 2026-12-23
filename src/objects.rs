@@ -1139,6 +1139,22 @@ mod tests {
         );
     }
     #[test]
+    fn f4_switches_both_ways_in_continuous_and_page_view() {
+        let ctx = Context::default();
+        let mut app = test_app(&ctx, "Tekst");
+        for enabled in [false, true] {
+            app.pages.enabled = enabled;
+            assert!(!app.read_only);
+            press(&mut app, &ctx, Key::F4, Modifiers::NONE);
+            assert!(app.read_only);
+            press(&mut app, &ctx, Key::F4, Modifiers::NONE);
+            assert!(!app.read_only);
+            assert_eq!(app.show_pages(), enabled);
+        }
+        app.drafts.finish();
+    }
+
+    #[test]
     fn shortcut_in_table_and_gap_respects_the_whole_object() {
         let ctx = Context::default();
         let text = "| A | B |\n|---|---|\n| 1 | 2 |\n\n<!-- table-no-header -->\n| C |\n|---|";

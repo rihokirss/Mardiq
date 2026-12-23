@@ -196,6 +196,44 @@ pub(super) struct DocumentSelection {
 }
 
 impl Reading {
+    pub fn selection_clipboard(&mut self, ui: &Ui, rows: &[Block], source: &str) {
+        if self.spanning() && !ui.ctx().egui_wants_keyboard_input() {
+            if ui.input_mut(|s| s.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.clear_blocks();
+            } else if let Some(markdown) = ui.input_mut(|s| {
+                let i = s.events.iter().position(|e| matches!(e, Event::Copy))?;
+                s.events.remove(i);
+                // egui-winit replaces the key-down with Copy, which has no
+                // modifiers. A quick chord may already be released this frame.
+                Some(s.modifiers.shift || s.events[i..].iter().any(|e| matches!(e,
+                    Event::Key { key: Key::C, pressed: false, modifiers, .. } if modifiers.shift && modifiers.command)))
+            }) {
+                self
+                    .copy_blocks(ui.ctx(), rows, source, markdown);
+            }
+        }
+    }
+    pub fn selected_bytes(&self, row: usize, block: &Block) -> Option<Range<usize>> {
+        let span = self.blocks.span?;
+        (span.start.row..=span.end.row)
+            .contains(&row)
+            .then(|| span.bytes(row, block))
+    }
+    pub fn select_between(
+        &mut self,
+        ctx: &Context,
+        rows: &[Block],
+        source: &str,
+        a: (usize, usize),
+        b: (usize, usize),
+    ) {
+        let point = |(row, col): (usize, usize)| Point {
+            row,
+            byte: byte_at(&rows[row].text, col),
+        };
+        self.select_span(ctx, rows, source, Span::between(rows, point(a), point(b)));
+    }
+
     pub fn spanning(&self) -> bool {
         self.blocks.span.is_some()
     }
@@ -378,21 +416,8 @@ impl Page<'_> {
         if !down {
             self.state.blocks.anchor = None;
         }
-        if self.state.spanning() && !ui.ctx().egui_wants_keyboard_input() {
-            if ui.input_mut(|s| s.consume_key(Modifiers::NONE, Key::Escape)) {
-                self.state.clear_blocks();
-            } else if let Some(markdown) = ui.input_mut(|s| {
-                let i = s.events.iter().position(|e| matches!(e, Event::Copy))?;
-                s.events.remove(i);
-                // egui-winit replaces the key-down with Copy, which has no
-                // modifiers. A quick chord may already be released this frame.
-                Some(s.modifiers.shift || s.events[i..].iter().any(|e| matches!(e,
-                    Event::Key { key: Key::C, pressed: false, modifiers, .. } if modifiers.shift && modifiers.command)))
-            }) {
-                self.state
-                    .copy_blocks(ui.ctx(), self.rows, &self.doc.text, markdown);
-            }
-        }
+        self.state
+            .selection_clipboard(ui, self.rows, &self.doc.text);
         let Some(span) = self.state.blocks.span else {
             return;
         };

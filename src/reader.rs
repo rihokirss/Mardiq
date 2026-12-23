@@ -1742,11 +1742,11 @@ impl Page<'_> {
             rows.start = rows.start.min(i);
             rows.end = rows.end.max(i + 1);
         }
-        if self.state.spanning() {
+        // The label plugin also paints the glyphs. A custom selection
+        // replaces its highlight, but must keep every label on the page.
+        if self.state.spanning() || self.state.tools.cells.is_some() {
             ui.painter().galley(rect.min, galley, color(self.t.ink));
-        } else if self.state.tools.cells.is_none()
-            && (visible || self.state.selected_rows.contains(&i))
-        {
+        } else if visible || self.state.selected_rows.contains(&i) {
             LabelSelectionState::label_text_selection(
                 ui,
                 &r,
@@ -2244,6 +2244,51 @@ mod tests {
                 "caret {}",
                 state.caret
             );
+        }
+    }
+
+    #[test]
+    fn selecting_cells_keeps_all_read_only_labels_visible() {
+        let ctx = Context::default();
+        ui::fonts(&ctx);
+        let theme = Theme::all().remove(0);
+        let doc = Document::new(
+            "table".into(),
+            "Before\n\n| Header | Unit |\n|---|---|\n| Cable | metre |\n| Clamp | piece |\n\nAfter"
+                .into(),
+        );
+        let rows = crate::markdown::parse(&doc.text);
+        let mut reading = Reading::default();
+        let mut media = MediaCache::new(ctx.clone());
+        let mut syntax = Highlighter::default();
+        for anchor in [1, 3] {
+            reading.tools.extend(anchor, 4);
+            let output = ctx.run_ui(RawInput::default(), |ui| {
+                Page {
+                    rows: &rows,
+                    doc: &doc,
+                    t: &theme,
+                    media: &mut media,
+                    syntax: &mut syntax,
+                    state: &mut reading,
+                    readonly: true,
+                    specimen: false,
+                    et: false,
+                    change: None,
+                    expression: None,
+                }
+                .render(ui);
+            });
+            for b in &rows {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()==b.text)),
+                    "missing {}",
+                    b.text
+                );
+            }
         }
     }
 

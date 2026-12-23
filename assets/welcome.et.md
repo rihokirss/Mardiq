@@ -9,6 +9,10 @@ Hea dokument on mugav nii lugeda kui ka parandada. See käsiraamat on päris Mar
 
 Vasakul olev sisukord viib otse peatükini. Lülita sisse *fookusrežiim*, kui soovid jätta ekraanile ainult teksti.
 
+Olekuribal suumi kõrval on kaks vaateikooni. Vasak näitab pidevat teksti, parem A4-lehti koos PDF-i päiste, jaluste ja leheküljenumbritega. Vajuta **F4**, klõpsa lehel lõigul, pealkirjal või tabelilahtril ja kirjuta. Lehed küljendatakse muudatuse järel uuesti. **Ctrl+Enter** lisab leheküljepiiri.
+
+Lehevaade kasutab dokumenti salvestatud PDF-i sätteid. Piltide ja diagrammide muutmiseks kasuta pidevat vaadet.
+
 ## Kiirklahvid
 
 ### Failid ja vaated
@@ -19,7 +23,7 @@ Vasakul olev sisukord viib otse peatükini. Lülita sisse *fookusrežiim*, kui s
 | Ctrl+S või F2 | Salvesta |
 | Ctrl+Shift+S | Salvesta koopia |
 | Ctrl+P | Ekspordi PDF-iks |
-| Ctrl+E · F4 | Vaheta lugemis- ja muutmisvaadet · alusta muutmist |
+| F4 või Ctrl+E | Vaheta lugemis- ja muutmisvaadet |
 | Ctrl+Shift+M | Vaheta dokumendi- ja lähtekoodivaadet |
 | F11 · F10 | Lülita fookusrežiim sisse või välja · sulge aken |
 | Ctrl++ · Ctrl+− · Ctrl+0 | Suurenda · vähenda · taasta 100% |

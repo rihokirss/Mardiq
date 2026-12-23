@@ -9,6 +9,10 @@ A good document is as easy to edit as it is to read. This handbook is a working 
 
 The outline on the left takes you directly to a section. Turn on *focus mode* to give the page the whole window.
 
+The two icons next to zoom on the status bar switch between continuous text and A4 pages with PDF headers, footers and page numbers. Press **F4**, click a paragraph, heading or table cell on the page and start typing. Pages reflow after each edit. **Ctrl+Enter** inserts a page break.
+
+Page view uses the PDF settings saved in the document. Use continuous view to edit images and diagrams.
+
 ## Keyboard shortcuts
 
 ### Files and views
@@ -19,7 +23,7 @@ The outline on the left takes you directly to a section. Turn on *focus mode* to
 | Ctrl+S or F2 | Save |
 | Ctrl+Shift+S | Save a copy |
 | Ctrl+P | Export PDF |
-| Ctrl+E · F4 | Switch reading and editing · start editing |
+| F4 or Ctrl+E | Switch between reading and editing |
 | Ctrl+Shift+M | Toggle Markdown source |
 | F11 · F10 | Toggle focus mode · close the window |
 | Ctrl++ · Ctrl+− · Ctrl+0 | Zoom in · zoom out · reset to 100% |
