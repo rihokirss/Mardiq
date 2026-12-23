@@ -468,6 +468,7 @@ impl App {
     }
     fn reparse(&mut self) {
         if !Arc::ptr_eq(&self.parsed, &self.doc.text) {
+            self.reading.clear_blocks();
             self.rows = Arc::new(markdown::parse(&self.doc.text));
             self.parsed = self.doc.text.clone();
             self.words = self.doc.text.split_whitespace().count();
@@ -514,6 +515,7 @@ impl App {
         self.draft_due = None;
     }
     fn changed(&mut self, s: String) {
+        self.reading.clear_blocks();
         self.reading.tools.reset();
         let ix = self.reading.active;
         let old_words = ix
@@ -682,6 +684,7 @@ impl App {
         }
     }
     fn go(&mut self, at: usize, activate: bool, how: Jump) {
+        self.reading.clear_blocks();
         self.reading.tools.reset();
         self.reading.caret = self
             .doc
@@ -1037,6 +1040,9 @@ impl App {
                 self.gallery = false;
                 self.style_edit = None;
                 self.sample = false
+            } else if self.reading.spanning() {
+                self.reading.clear_blocks();
+                return;
             } else if self.reading.tools.show
                 || self.reading.tools.gap.is_some()
                 || self.reading.tools.menu_gap.is_some()
@@ -1112,6 +1118,13 @@ impl App {
             self.fail(e);
         }
         if !self.sample && !self.gallery && !ctx.memory(|m| m.has_focus(Id::new("document-find"))) {
+            if !self.source && key(ctrl, Key::A) {
+                self.reading.select_all(ctx, &self.rows, &self.doc.text);
+                return;
+            }
+            if self.reading.spanning() && self.selection_keys(ctx) {
+                return;
+            }
             if !self.read_only && key(ctrl, Key::Enter) {
                 self.page_break();
                 return;

@@ -38,7 +38,7 @@ pub struct Tools {
     pub drag: Option<usize>,
     previous: Option<usize>,
     opening_gap: bool,
-    hits: Vec<(usize, Rect)>,
+    pub(super) hits: Vec<(usize, Rect)>,
 }
 
 impl Tools {

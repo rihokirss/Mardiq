@@ -659,6 +659,7 @@ impl App {
             });
     }
     pub(super) fn after_history(&mut self) {
+        self.reading.clear_blocks();
         self.reading.tools.reset();
         self.reading.selection = None;
         self.reading.caret = self

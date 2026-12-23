@@ -54,6 +54,16 @@ pub struct Selection {
     pub header: bool,
 }
 
+pub(crate) fn push_tsv_cell(out: &mut String, text: &str) {
+    if text.contains(['"', '\t', '\n', '\r']) {
+        out.push('"');
+        out.push_str(&text.replace('"', "\"\""));
+        out.push('"');
+    } else {
+        out.push_str(text);
+    }
+}
+
 impl Selection {
     pub fn at(blocks: &[Block], ix: usize) -> Option<Self> {
         let Kind::Cell { ref table, .. } = blocks.get(ix)?.kind else {
@@ -103,23 +113,19 @@ impl Selection {
     }
 
     pub fn text(&self, blocks: &[Block]) -> String {
-        (self.row..self.row + self.height)
-            .map(|row| {
-                (self.col..self.col + self.width)
-                    .map(|col| {
-                        let b = &blocks[self.index(row, col)];
-                        let text = &b.text;
-                        if text.contains(['"', '\t', '\n', '\r']) {
-                            format!("\"{}\"", text.replace('"', "\"\""))
-                        } else {
-                            text.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut out = String::new();
+        for row in self.row..self.row + self.height {
+            if row > self.row {
+                out.push('\n');
+            }
+            for col in self.col..self.col + self.width {
+                if col > self.col {
+                    out.push('\t');
+                }
+                push_tsv_cell(&mut out, &blocks[self.index(row, col)].text);
+            }
+        }
+        out
     }
 
     fn lines<'a>(&self, source: &'a str) -> Option<(Vec<&'a str>, &'a str)> {

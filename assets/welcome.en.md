@@ -30,6 +30,8 @@ The outline on the left takes you directly to a section. Turn on *focus mode* to
 
 ### Text and objects
 
+Drag across paragraphs, headings, lists and tables. **Ctrl+C** copies the selection as one piece of text. Drag within a table to select cells or beyond it to include the whole table. **Ctrl+A** selects the document body, excluding hidden PDF settings. **Ctrl+Shift+C** preserves the Markdown of the selected blocks, including image references and diagram source.
+
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Z · Ctrl+Y or Ctrl+Shift+Z | Undo · redo |
@@ -40,6 +42,8 @@ The outline on the left takes you directly to a section. Turn on *focus mode* to
 | Ctrl+Enter | Insert a page break |
 | Backspace at paragraph start | Join with the paragraph above |
 | Tab · Shift+Tab | Indent · outdent a list item |
+| Ctrl+A | Select the entire document body |
+| Ctrl+Shift+C | Copy a selection spanning multiple blocks as Markdown |
 | Ctrl+C · Ctrl+X · Ctrl+V | Copy · cut · paste text, cells or an image |
 | Shift+arrow in a table | Extend or shrink a cell selection |
 | Delete | Clear selected cells or remove a selected object |

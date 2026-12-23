@@ -30,6 +30,8 @@ Vasakul olev sisukord viib otse peatükini. Lülita sisse *fookusrežiim*, kui s
 
 ### Tekst ja objektid
 
+Lohista hiirega ühest lõigust teise ka üle pealkirjade, loendite ja tabelite. **Ctrl+C** kopeerib valiku ühe tekstina. Tabeli sees lohistades valid lahtrid, tabelist välja lohistades kaasad terve tabeli. **Ctrl+A** valib kogu sisu, jättes välja peidetud PDF-i sätted. **Ctrl+Shift+C** säilitab plokkide Markdowni vorminduse, sealhulgas piltide viited ja diagrammide lähtekoodi.
+
 | Kiirklahv | Toiming |
 | --- | --- |
 | Ctrl+Z · Ctrl+Y või Ctrl+Shift+Z | Võta tagasi · tee uuesti |
@@ -40,6 +42,8 @@ Vasakul olev sisukord viib otse peatükini. Lülita sisse *fookusrežiim*, kui s
 | Ctrl+Enter | Lisa leheküljepiir |
 | Backspace lõigu alguses | Ühenda lõik eelmisega |
 | Tab · Shift+Tab | Suurenda · vähenda loendipunkti taanet |
+| Ctrl+A | Vali kogu dokumendi sisu |
+| Ctrl+Shift+C | Kopeeri mitut plokki hõlmav valik Markdownina |
 | Ctrl+C · Ctrl+X · Ctrl+V | Kopeeri · lõika · kleebi tekst, lahtrid või pilt |
 | Shift+nooleklahv tabelis | Laienda või vähenda lahtrivalikut |
 | Delete | Tühjenda valitud lahtrid või kustuta valitud objekt |

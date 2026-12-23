@@ -36,6 +36,8 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 | Ctrl+S / Ctrl+Shift+S | Save / save a copy |
 | Ctrl+P | Export PDF |
 | Ctrl+Enter | Insert a page break |
+| Ctrl+A | Select the entire document body |
+| Ctrl+C / Ctrl+Shift+C | Copy a multi-block selection as text / Markdown |
 | Shift+arrows in a table | Extend the cell selection |
 | Tab / Shift+Tab | Indent / outdent a list item |
 | Ctrl+V | Paste text or a clipboard image |
@@ -52,6 +54,8 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 | F4 | Edit a writable document opened for viewing |
 
 ## Editing objects
+
+Drag across paragraphs, headings, lists and tables in either reading or editing mode. The selection stays anchored while scrolling. Dragging within a table selects cells, while dragging out of it includes the whole table. **Ctrl+A** selects the document body without hidden PDF settings. **Ctrl+Shift+C** keeps the Markdown of the selected blocks, including image references and diagram source.
 
 Try the [sample document in Estonian](docs/proovileht.md) with adjacent tables, a live table of contents and a flowchart.
 

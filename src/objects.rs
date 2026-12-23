@@ -350,6 +350,57 @@ impl App {
         }
     }
 
+    pub(super) fn selection_keys(&mut self, ctx: &Context) -> bool {
+        let Some(range) = self.reading.selection.clone() else {
+            return false;
+        };
+        let key = |k| ctx.input_mut(|s| s.consume_key(Modifiers::NONE, k));
+        if key(Key::ArrowLeft) || key(Key::ArrowUp) {
+            self.go(range.start, true, Jump::Near);
+            return true;
+        }
+        if key(Key::ArrowRight) || key(Key::ArrowDown) {
+            self.go(range.end, true, Jump::Near);
+            return true;
+        }
+        if self.read_only {
+            return false;
+        }
+        let mut replace = None;
+        let mut cut = false;
+        ctx.input_mut(|s| {
+            s.events.retain(|e| {
+                match e {
+                    Event::Cut => cut = true,
+                    Event::Text(text) | Event::Paste(text) if !text.is_empty() => {
+                        replace.get_or_insert_with(String::new).push_str(text)
+                    }
+                    _ => return true,
+                }
+                false
+            })
+        });
+        if cut {
+            self.reading
+                .copy_blocks(ctx, &self.rows, &self.doc.text, false);
+        }
+        if key(Key::Enter) {
+            replace = Some("\n\n".into());
+        }
+        if !cut && replace.is_none() && !key(Key::Delete) && !key(Key::Backspace) {
+            return false;
+        }
+        let mut text = self.doc.text.to_string();
+        let mut insert = replace.unwrap_or_default();
+        if text.contains("\r\n") {
+            insert = insert.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        let at = range.start + insert.len();
+        text.replace_range(range, &insert);
+        self.formatted(text, at);
+        true
+    }
+
     pub(super) fn object_keys(&mut self, ctx: &Context) -> bool {
         let key = |m, k| ctx.input_mut(|s| s.consume_key(m, k));
         let editing = !self.read_only;
@@ -1110,6 +1161,70 @@ mod tests {
             &*app.doc.text,
             &text.replace("<!--", "<!-- pagebreak -->\n\n<!--")
         );
+        app.drafts.finish();
+    }
+
+    #[test]
+    fn select_all_copies_body_and_replaces_it_in_one_undo_step() {
+        let ctx = Context::default();
+        let meta = "---\r\npdf-layout: report\r\n---\r\n\r\n";
+        let body = "# Õun\r\n\r\n| A | B |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\n**Viimane**\r\n";
+        let source = format!("{meta}{body}");
+        let mut app = test_app(&ctx, &source);
+        let theme = app.theme.clone();
+        let frame = |app: &mut App, events, modifiers| {
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.shortcut(&ctx);
+                    app.reparse();
+                    app.content(ui, &theme);
+                },
+            )
+            .platform_output
+            .commands
+            .into_iter()
+            .find_map(|c| match c {
+                OutputCommand::CopyText(t) => Some(t),
+                _ => None,
+            })
+        };
+        for readonly in [true, false] {
+            app.set_reading(readonly);
+            app.reading.tools.extend(1, 2);
+            press(&mut app, &ctx, Key::A, Modifiers::COMMAND);
+            assert!(app.reading.tools.cells.is_none());
+            assert_eq!(
+                frame(&mut app, vec![Event::Copy], Modifiers::COMMAND).unwrap(),
+                "Õun\n\nA\tB\n1\t2\n\nViimane"
+            );
+            assert_eq!(
+                frame(
+                    &mut app,
+                    vec![Event::Copy],
+                    Modifiers::COMMAND | Modifiers::SHIFT
+                )
+                .unwrap(),
+                body
+            );
+            frame(
+                &mut app,
+                vec![Event::Paste("Tere\n\nMaailm".into())],
+                Modifiers::NONE,
+            );
+            if readonly {
+                assert_eq!(&*app.doc.text, &source);
+            } else {
+                assert_eq!(&*app.doc.text, &format!("{meta}Tere\r\n\r\nMaailm"));
+                press(&mut app, &ctx, Key::Z, Modifiers::COMMAND);
+                assert_eq!(&*app.doc.text, &source);
+                assert!(!app.reading.spanning());
+            }
+        }
         app.drafts.finish();
     }
 

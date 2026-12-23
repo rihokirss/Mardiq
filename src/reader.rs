@@ -1,5 +1,7 @@
 #[path = "interaction.rs"]
 mod interaction;
+#[path = "selection.rs"]
+mod selection;
 use crate::{
     document::{Document, Origin},
     icons::Icon,
@@ -399,6 +401,7 @@ pub struct Reading {
     pub edit_id: Option<Id>,
     pub object_action: Option<(usize, ObjectAction)>,
     pub cell_spaces: Option<(usize, usize)>,
+    blocks: selection::DocumentSelection,
     selection_drag: Option<Id>,
     selected_rows: Range<usize>,
     pub first_line: bool,
@@ -422,6 +425,7 @@ impl Reading {
             .then(|| start..b.location(source, byte_at(&b.text, z.index), true));
     }
     pub fn switch_mode(&mut self, reading: bool) {
+        self.clear_blocks();
         self.tools.reset();
         self.active = None;
         self.selection = None;
@@ -457,7 +461,8 @@ impl Reading {
     }
 
     pub fn selecting(&self, ctx: &Context) -> bool {
-        (self.tools.drag.is_some() && self.tools.cells.is_some()
+        (self.dragging_blocks()
+            || self.tools.drag.is_some() && self.tools.cells.is_some()
             || self
                 .selection_drag
                 .is_some_and(|id| ctx.is_being_dragged(id)))
@@ -689,6 +694,7 @@ impl Page<'_> {
         let t = self.t;
         ui.spacing_mut().item_spacing.y = 0.;
         self.begin_tools();
+        self.begin_selection(ui);
         if self.rows.is_empty() {
             self.blank(ui);
             return;
@@ -826,6 +832,7 @@ impl Page<'_> {
         }
         self.gap_line(ui, self.rows.len(), ui.cursor().top() + 15., 22.);
         self.finish_tools(ui);
+        self.finish_selection(ui);
     }
 
     fn checkbox_glyphs(&mut self, ui: &mut Ui, i: usize, gal: &Galley, origin: Pos2) {
@@ -1062,7 +1069,7 @@ impl Page<'_> {
         }
         *edges.last_mut().unwrap() = rect.right();
         self.cell_tools(ui, i, rect, &edges, &mut shapes);
-        if !self.readonly && self.state.tools.cells.is_none() {
+        if !self.readonly && self.state.tools.cells.is_none() && !self.state.spanning() {
             self.row_tools(ui, i, rect, first && last, &mut shapes);
         }
         ui.painter().set(slot, Shape::Vec(shapes));
@@ -1486,6 +1493,7 @@ impl Page<'_> {
                 .interact(rect, ui.id().with(("picture", i, path)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             if resizing {
+                self.state.clear_blocks();
                 self.state.tools.show = false;
             }
             if r.clicked() || resizing {
@@ -1730,7 +1738,11 @@ impl Page<'_> {
             rows.start = rows.start.min(i);
             rows.end = rows.end.max(i + 1);
         }
-        if self.state.tools.cells.is_none() && (visible || self.state.selected_rows.contains(&i)) {
+        if self.state.spanning() {
+            ui.painter().galley(rect.min, galley, color(self.t.ink));
+        } else if self.state.tools.cells.is_none()
+            && (visible || self.state.selected_rows.contains(&i))
+        {
             LabelSelectionState::label_text_selection(
                 ui,
                 &r,
@@ -1797,6 +1809,13 @@ impl Page<'_> {
             );
             self.state.focus_in_view(ui, &out);
             self.state.track_selection(&out.response);
+            self.text_line(
+                i,
+                &out.response,
+                &out.galley,
+                out.galley_pos - vec2(out.galley.rect.left(), 0.),
+                &[],
+            );
             decorate(ui.painter(), &out.galley, out.galley_pos);
             if !out.response.changed() {
                 self.checkbox_glyphs(ui, i, &out.galley, out.galley_pos);
@@ -1886,18 +1905,7 @@ impl Page<'_> {
             j.text = text;
             j.sections = sections;
         }
-        let to_text = |shown: usize| {
-            map.iter().rev().find(|(start, ..)| *start <= shown).map_or(
-                shown,
-                |&(start, original, atom)| {
-                    if atom {
-                        original
-                    } else {
-                        original + shown - start
-                    }
-                },
-            )
-        };
+        let to_text = |shown: usize| selection::original_index(&map, shown);
         let gal = layout_paragraph(ui, j, space, wrap);
         let shift = match align {
             Align::Center => (space - gal.size().x) * 0.5,
@@ -1922,6 +1930,7 @@ impl Page<'_> {
             ui.painter().galley(origin, Arc::clone(&gal), color(t.ink));
             (origin, r)
         };
+        self.text_line(i, &r, &gal, origin, &map);
         decorate(ui.painter(), &gal, origin);
         self.checkbox_glyphs(ui, i, &gal, origin);
         if self.readonly && b.spans.iter().any(|s| s.mark.image.is_some()) {
@@ -2201,6 +2210,15 @@ mod tests {
 
     #[test]
     fn reading_selection_survives_scrolling_past_the_first_paragraph() {
+        check_selection_scrolling(true);
+    }
+
+    #[test]
+    fn editor_selection_survives_scrolling_past_the_first_paragraph() {
+        check_selection_scrolling(false);
+    }
+
+    fn check_selection_scrolling(readonly: bool) {
         let ctx = Context::default();
         ui::fonts(&ctx);
         let theme = Theme::all().remove(0);
@@ -2233,7 +2251,7 @@ mod tests {
                             media: &mut media,
                             syntax: &mut syntax,
                             state: &mut reading,
-                            readonly: true,
+                            readonly,
                             specimen: false,
                             et: false,
                             change: None,
