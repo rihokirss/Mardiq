@@ -1,6 +1,7 @@
 //! Interactive sheets use the same Typst frames as PDF export. Invisible
 //! metadata delimits editable runs, leaving page furniture out of hit testing.
 use super::*;
+use eframe::egui::emath::GuiRounding;
 use typst_layout::PagedDocument;
 use typst_library::{
     foundations::Value,
@@ -154,22 +155,16 @@ impl PrintLayout {
         }
         Ok(Self { doc, lines })
     }
-    fn raster(&self, index: usize, width: usize) -> Result<ColorImage> {
-        let svg = typst_svg::svg(&self.doc.pages()[index], &Default::default());
-        let tree = resvg::usvg::Tree::from_str(&svg, &Default::default())?;
-        let scale = width as f32 / tree.size().width();
-        let height = (tree.size().height() * scale).ceil() as usize;
-        let mut px = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
-            .ok_or_else(|| anyhow::anyhow!("Page bitmap too large"))?;
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::from_scale(scale, scale),
-            &mut px.as_mut(),
-        );
-        Ok(ColorImage::from_rgba_premultiplied(
-            [width, height],
-            px.data(),
-        ))
+    fn raster(&self, index: usize, width: usize) -> ColorImage {
+        // Render directly from the print frame. Typst prefilters raster images
+        // at their target size, so fine lines survive in small header logos.
+        let page = &self.doc.pages()[index];
+        let opts = typst_render::RenderOptions {
+            pixel_per_pt: (width as f64 / page.frame.width().to_pt()).into(),
+            ..Default::default()
+        };
+        let px = typst_render::render(page, &opts);
+        ColorImage::from_rgba_premultiplied([px.width() as usize, px.height() as usize], px.data())
     }
 }
 
@@ -189,6 +184,7 @@ pub(super) struct PageView {
     current: usize,
     drag: Option<At>,
     caret: Option<(At, At)>,
+    focus_pending: bool,
     blink: Option<Instant>,
 }
 
@@ -196,6 +192,7 @@ impl PageView {
     pub(super) fn reset_input(&mut self) {
         self.drag = None;
         self.caret = None;
+        self.focus_pending = false;
         self.blink = None;
     }
 
@@ -411,7 +408,22 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        if self.read_only || start.row != end.row || self.reading.spanning() {
+        // Dragging back into the anchor cell ends the rectangular selection.
+        if start.row == end.row {
+            if self.reading.tools.cells.is_some() {
+                self.reading.tools.reset();
+                self.reading.active = None;
+            }
+            if !self.read_only || start == end {
+                self.reading.clear_blocks();
+            }
+            if self.read_only && start == end {
+                self.pages.caret = None;
+                ctx.request_repaint();
+                return;
+            }
+        }
+        if self.read_only || start.row != end.row {
             if start.row < self.rows.len() && end.row < self.rows.len() {
                 self.reading.select_between(
                     ctx,
@@ -431,11 +443,9 @@ impl App {
             }
             return;
         }
-        let id = Id::new(("sheet-input", end.row));
-        reader::cursor(ctx, id, start.col, end.col);
         self.reading.active = Some(end.row);
-        self.reading.edit_id = Some(id);
         self.pages.caret = Some((start, end));
+        self.pages.focus_pending = true;
         self.pages.blink = Some(Instant::now());
         ctx.request_repaint();
     }
@@ -454,7 +464,19 @@ impl App {
             return;
         };
         let id = Id::new(("sheet-input", row));
-        if self.reading.edit_id != Some(id) || !self.page_text_target(row) {
+        if !self.page_text_target(row) {
+            return;
+        }
+        // Pointer hits are resolved after page_input. Requesting focus there
+        // would give AccessKit an ID absent from this frame's widget tree.
+        if std::mem::take(&mut self.pages.focus_pending)
+            && let Some((a, b)) = self.pages.caret
+            && b.row == row
+        {
+            reader::cursor(ui.ctx(), id, a.col, b.col);
+            self.reading.edit_id = Some(id);
+        }
+        if self.reading.edit_id != Some(id) {
             return;
         }
         let mut text = self
@@ -546,9 +568,9 @@ impl App {
             return;
         };
         let width = ui.available_width();
-        let texture_width = (width * ui.ctx().pixels_per_point())
-            .round()
-            .clamp(240., 2400.) as usize;
+        let ppp = ui.ctx().pixels_per_point();
+        let pixel_width = (width * ppp).round().max(1.) as usize;
+        let max_side = ui.input(|s| s.max_texture_side);
         let clip = ui.clip_rect();
         let ready = self.pages.request.is_none();
         let pointer = ui.ctx().pointer_interact_pos();
@@ -582,8 +604,11 @@ impl App {
             let frame = &layout.doc.pages()[page].frame;
             let k = width / frame.width().to_pt() as f32;
             let height = frame.height().to_pt() as f32 * k;
+            let limit = (max_side as f32 * width / height.max(width)).floor() as usize;
+            let texture_width = pixel_width.min(limit.clamp(1, 4096));
             let (rect, response) =
                 ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+            let rect = rect.translate(rect.min.round_to_pixels(ppp) - rect.min);
             ui.add_space(16.);
             let transform = |p: Pos2| rect.min + p.to_vec2() * k;
             let screen = |r: Rect| Rect::from_min_max(transform(r.min), transform(r.max));
@@ -634,30 +659,23 @@ impl App {
                 .get(&page)
                 .is_none_or(|(w, _)| *w != texture_width)
             {
-                match layout.raster(page, texture_width) {
-                    Ok(img) => {
-                        self.pages.textures.insert(
-                            page,
-                            (
-                                texture_width,
-                                ui.ctx().load_texture(
-                                    format!("sheet-{page}"),
-                                    img,
-                                    TextureOptions::LINEAR,
-                                ),
-                            ),
-                        );
-                    }
-                    Err(e) => {
-                        ui.label(e.to_string());
-                        continue;
-                    }
-                }
+                let img = layout.raster(page, texture_width);
+                let texture =
+                    ui.ctx()
+                        .load_texture(format!("sheet-{page}"), img, TextureOptions::LINEAR);
+                self.pages.textures.insert(page, (texture_width, texture));
             }
             let tex = &self.pages.textures[&page].1;
+            // Fractional scrolling or DPI scaling must not blend adjacent
+            // pixels of already antialiased glyphs a second time.
+            let image_rect = if texture_width == pixel_width {
+                Rect::from_min_size(rect.min, tex.size_vec2() / ppp)
+            } else {
+                rect.round_to_pixels(ppp)
+            };
             ui.painter().image(
                 tex.id(),
-                rect,
+                image_rect,
                 Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                 Color32::WHITE,
             );
@@ -817,6 +835,117 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_click_never_focuses_a_missing_accessibility_node() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(
+            &cc,
+            Document::new("Page".into(), "Lõik\n\n| Nimi |\n|---|\n| Õun |".into()),
+            Preferences::default(),
+            Args {
+                view: Some(true),
+                ..Default::default()
+            },
+        );
+        app.pages.enabled = true;
+        app.set_reading(false);
+        for row in [0, 1, 2, 0] {
+            let at = At { row, col: 1 };
+            for click in [true, false] {
+                let output = ctx.run_ui(RawInput::default(), |ui| {
+                    app.page_input(ui);
+                    if click {
+                        app.set_page_cursor(&ctx, at, at);
+                    }
+                });
+                let tree = output.platform_output.accesskit_update.unwrap();
+                assert!(
+                    tree.nodes.iter().any(|(id, _)| *id == tree.focus),
+                    "missing focus node on row {row}, click={click}"
+                );
+            }
+            assert!(ctx.memory(|m| m.has_focus(Id::new(("sheet-input", row)))));
+        }
+        app.drafts.finish();
+    }
+
+    #[test]
+    fn page_click_and_drag_distinguish_cell_text_grid_and_document() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let source = "| Nimi | Ühik |\n|---|---|\n| Õunapuu | tk |\n\nLõpp";
+        let mut app = App::new(
+            &cc,
+            Document::new("Page".into(), source.into()),
+            Preferences::default(),
+            Args {
+                view: Some(true),
+                ..Default::default()
+            },
+        );
+        app.pages.enabled = true;
+        let a = At { row: 2, col: 3 };
+        let b = At { row: 2, col: 0 };
+        let _ = ctx.run_ui(RawInput::default(), |_| {
+            for row in 0..4 {
+                let at = At { row, col: 1 };
+                app.set_page_cursor(&ctx, at, at);
+                assert!(!app.reading.spanning());
+                assert!(app.reading.selection.is_none());
+                assert!(app.reading.tools.cells.is_none());
+            }
+            app.set_page_cursor(&ctx, a, At { row: 1, col: 1 });
+            let grid = app.reading.tools.area(&app.rows).unwrap();
+            assert_eq!(grid.text(&app.rows), "Nimi\tÜhik\nÕunapuu\ttk");
+            app.set_page_cursor(&ctx, a, b);
+            assert!(app.reading.tools.cells.is_none());
+            assert_eq!(&source[app.reading.selection.clone().unwrap()], "Õun");
+            assert_eq!(
+                app.reading.selected_bytes(2, &app.rows[2]),
+                Some(0.."Õun".len())
+            );
+            app.set_page_cursor(&ctx, a, At { row: 4, col: 2 });
+            assert_eq!(
+                &source[app.reading.selection.clone().unwrap()],
+                source.trim_end_matches("pp")
+            );
+            app.set_page_cursor(&ctx, a, a);
+            assert!(!app.reading.spanning());
+            app.set_reading(false);
+            app.set_page_cursor(&ctx, a, a);
+            assert_eq!(app.pages.caret, Some((a, a)));
+            assert!(app.reading.selection.is_none());
+        });
+        app.drafts.finish();
+    }
+
+    #[test]
+    fn page_downsamples_fine_logo_details_before_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("page.md");
+        fs::write(&file, "Text").unwrap();
+        // Alternating black and white stripes should average to grey when
+        // shrunk into the header, even at non-integer scale factors.
+        let stripes = image::RgbImage::from_fn(1600, 600, |x, _| {
+            image::Rgb([if x % 2 == 0 { 0 } else { 255 }; 3])
+        });
+        stripes.save(dir.path().join("logo.png")).unwrap();
+        let doc = Document::file(file).unwrap();
+        let theme = Theme::all().remove(1);
+        let mut settings = pdf::Settings::new(&doc.text, &theme).unwrap();
+        settings.logo = "logo.png".into();
+        let job = pdf::Export::new(&doc, settings);
+        let layout = PrintLayout::new(&job, &theme, &markdown::parse(&doc.text)).unwrap();
+        let page = layout.raster(0, 794);
+        let grey = page.pixels[..794 * 110]
+            .iter()
+            .filter(|c| (120..=135).contains(&c.r()))
+            .count();
+        assert!(grey > 2700, "only {grey} filtered pixels");
+    }
+
+    #[test]
     fn empty_table_heading_preserves_equal_width_columns() {
         let doc = Document::new(
             "Page".into(),
@@ -878,7 +1007,7 @@ mod tests {
         let cell = lines.iter().find(|l| rows[l.row].text == "Kaabel").unwrap();
         assert_eq!(cell.nearest(cell.x(3)).col, 3);
         assert_eq!(layout.lines[1][0].row, 28);
-        assert_eq!(layout.raster(0, 800).unwrap().width(), 800);
+        assert_eq!(layout.raster(0, 800).width(), 800);
     }
 
     #[test]

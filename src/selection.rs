@@ -12,6 +12,9 @@ struct Point {
 struct Span {
     start: Point,
     end: Point,
+    // A drag inside one cell selects text. Ctrl+A can also have both
+    // endpoints in one cell when the entire document is a one-cell table.
+    cell_text: bool,
 }
 
 impl Span {
@@ -27,7 +30,11 @@ impl Span {
             end.row = table.first + table.rows * table.cols - 1;
             end.byte = rows[end.row].text.len();
         }
-        Self { start, end }
+        Self {
+            start,
+            end,
+            cell_text: false,
+        }
     }
 
     fn bytes(self, i: usize, b: &Block) -> Range<usize> {
@@ -45,6 +52,11 @@ impl Span {
     }
 
     fn source(self, rows: &[Block], source: &str) -> Range<usize> {
+        if self.cell_text {
+            let cell = &rows[self.start.row];
+            let start = cell.location(source, self.start.byte, false);
+            return start..cell.location(source, self.end.byte, true).max(start);
+        }
         let edge = |p: Point, end: bool| {
             let b = &rows[p.row];
             if solid(b) || p.byte == if end { b.text.len() } else { 0 } {
@@ -77,6 +89,9 @@ impl Span {
     }
 
     fn plain(self, rows: &[Block], source: &str) -> String {
+        if self.cell_text {
+            return rows[self.start.row].text[self.start.byte..self.end.byte].to_owned();
+        }
         let mut out = String::new();
         for i in self.start.row..=self.end.row {
             let b = &rows[i];
@@ -231,7 +246,17 @@ impl Reading {
             row,
             byte: byte_at(&rows[row].text, col),
         };
-        self.select_span(ctx, rows, source, Span::between(rows, point(a), point(b)));
+        let (a, b) = (point(a), point(b));
+        let span = if a.row == b.row && matches!(rows[a.row].kind, Kind::Cell { .. }) {
+            Span {
+                start: a.min(b),
+                end: a.max(b),
+                cell_text: true,
+            }
+        } else {
+            Span::between(rows, a, b)
+        };
+        self.select_span(ctx, rows, source, span);
     }
 
     pub fn spanning(&self) -> bool {
@@ -284,6 +309,7 @@ impl Reading {
                 source,
                 Span {
                     start: Point { row: 0, byte: 0 },
+                    cell_text: false,
                     end: Point {
                         row: rows.len() - 1,
                         byte: last.text.len(),

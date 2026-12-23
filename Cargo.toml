@@ -1,6 +1,6 @@
 [package]
 name = "mardiq"
-version = "0.2.10"
+version = "0.2.11"
 edition = "2024"
 description = "Native Markdown reader and editor"
 
@@ -30,7 +30,7 @@ typst-as-lib = { version = "0.18", features = ["typst-kit-fonts", "typst-kit-emb
 typst-pdf = "0.15"
 typst-layout = "0.15"
 typst-library = "0.15"
-typst-svg = "0.15"
+typst-render = "0.15"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3"
 open = "5"
