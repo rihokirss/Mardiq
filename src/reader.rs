@@ -66,11 +66,15 @@ fn job(ctx: &Context, b: &Block, t: &Theme, text: &str) -> LayoutJob {
         Some(n) => !t.serif || n >= 4,
         None => matches!(b.kind, Kind::Cell { header: true, .. }),
     };
+    // TextEdit clips to the allocated row. Segoe UI in particular needs
+    // more descent than the compact heading leading allows for g, j and y.
+    let face = FontId::new(size, ui::face(t.serif, strong, false).0);
+    let line = line.max(ctx.fonts_mut(|f| f.row_height(&face)));
     let ink = color(t.ink);
     // Rows hang glyphs from their top, so the smaller code face would ride high. A shorter, centred
     // line box drops it onto the text baseline and keeps its background snug.
     let code_line = b.spans.iter().any(|s| s.mark.code).then(|| {
-        let body = ascent(ctx, FontId::new(size, ui::face(t.serif, strong, false).0));
+        let body = ascent(ctx, face);
         let mono = ascent(ctx, FontId::new(size * 0.87, FontFamily::Monospace));
         (line - 2. * (body - mono)).clamp(size * 0.9, line)
     });
@@ -2009,6 +2013,41 @@ impl Page<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_leave_room_for_descenders_in_the_editor() {
+        let ctx = Context::default();
+        ui::fonts(&ctx);
+        let _ = ctx.run_ui(RawInput::default(), |ui| {
+            for theme in Theme::all() {
+                for level in 1..=6 {
+                    let b = Block {
+                        kind: Kind::Heading(level),
+                        text: "Lugemine ja liikumine · Õgjpqy".into(),
+                        ..Default::default()
+                    };
+                    let gal = layout_paragraph(ui, job(&ctx, &b, &theme, &b.text), 220., None);
+                    for row in &gal.rows {
+                        for g in &row.glyphs {
+                            assert!(
+                                g.line_height >= g.font_height,
+                                "{} H{level} {:?}",
+                                theme.name,
+                                g.chr
+                            );
+                        }
+                    }
+                    assert!(
+                        gal.mesh_bounds.bottom() <= gal.rect.bottom() + 1.,
+                        "{} H{level} {:?} vs {:?}",
+                        theme.name,
+                        gal.mesh_bounds,
+                        gal.rect
+                    );
+                }
+            }
+        });
+    }
 
     #[test]
     fn typing_a_word_after_a_space_survives_relayout() {

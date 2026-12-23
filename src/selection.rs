@@ -384,7 +384,10 @@ impl Page<'_> {
             } else if let Some(markdown) = ui.input_mut(|s| {
                 let i = s.events.iter().position(|e| matches!(e, Event::Copy))?;
                 s.events.remove(i);
-                Some(s.modifiers.shift)
+                // egui-winit replaces the key-down with Copy, which has no
+                // modifiers. A quick chord may already be released this frame.
+                Some(s.modifiers.shift || s.events[i..].iter().any(|e| matches!(e,
+                    Event::Key { key: Key::C, pressed: false, modifiers, .. } if modifiers.shift && modifiers.command)))
             }) {
                 self.state
                     .copy_blocks(ui.ctx(), self.rows, &self.doc.text, markdown);

@@ -1211,6 +1211,17 @@ mod tests {
                 .unwrap(),
                 body
             );
+            let release = Event::Key {
+                key: Key::C,
+                physical_key: None,
+                modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+                pressed: false,
+                repeat: false,
+            };
+            assert_eq!(
+                frame(&mut app, vec![Event::Copy, release], Modifiers::NONE).unwrap(),
+                body
+            );
             frame(
                 &mut app,
                 vec![Event::Paste("Tere\n\nMaailm".into())],
