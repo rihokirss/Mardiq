@@ -376,6 +376,17 @@ impl App {
                 close(ui);
                 self.save_or_report(true)
             }
+            if ui::menu_item(
+                ui,
+                t,
+                Some(Icon::FileText),
+                l("Ekspordi PDF-iks…", "Export PDF…"),
+                "Ctrl+P",
+                false,
+            ) {
+                close(ui);
+                self.start_pdf();
+            }
             ui::hairline(ui, t);
             ui.horizontal(|ui| {
                 ui.add_space(10.);
@@ -613,6 +624,13 @@ impl App {
                                 .truncate(),
                             );
                         }
+                        if self.pdf_job.is_some() {
+                            ui.spinner();
+                            ui.label(small(
+                                self.tr("Loon PDF-i…", "Exporting PDF…"),
+                                color(t.accent),
+                            ));
+                        }
                         if let Some(version) = self.updates.ready() {
                             ui.add(
                                 Label::new(small(
@@ -696,9 +714,12 @@ impl App {
                                 continue;
                             }
                             let b = &self.rows[i];
-                            r.widget_info(|| {
-                                WidgetInfo::labeled(WidgetType::Button, true, &b.text)
-                            });
+                            let label = if b.number.is_empty() {
+                                b.text.clone()
+                            } else {
+                                format!("{} {}", b.number, b.text)
+                            };
+                            r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
                             if sel {
                                 ui.painter().rect_filled(rect, 7., t.wash());
                             } else if r.hovered() || r.has_focus() {
@@ -714,7 +735,7 @@ impl App {
                                 mix(t.paper, t.ink, 0.88)
                             };
                             let mut job = text::LayoutJob::simple_singleline(
-                                b.text.clone(),
+                                label,
                                 if depth == 0 {
                                     ui::semi(13.)
                                 } else {
@@ -752,6 +773,19 @@ impl App {
                         ui.add_space((left - 9.).max(10.));
                         self.ribbon(ui, t);
                     });
+                    if self
+                        .reading
+                        .active
+                        .and_then(|i| self.rows.get(i))
+                        .is_some_and(|b| matches!(b.kind, Kind::Cell { .. }))
+                        && !self.source
+                    {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.;
+                            ui.add_space((left - 9.).max(10.));
+                            self.table_tools(ui, t);
+                        });
+                    }
                     ui.add_space(6.);
                 }
                 let reading = if self.sample {
@@ -1168,4 +1202,551 @@ fn language_switch(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> O
         }
     }
     chosen
+}
+
+fn logo_picker(
+    ui: &mut Ui,
+    t: &Theme,
+    et: bool,
+    logo: &mut String,
+    dir: Option<&std::path::Path>,
+    media: &mut MediaCache,
+) -> Result<()> {
+    use crate::logos::{EXTENSIONS, Library, PREFIX};
+    let l = |a: &'static str, b: &'static str| if et { a } else { b };
+    let library = Library::default();
+    let choose = || {
+        let picker = rfd::FileDialog::new().add_filter(l("Pildid", "Images"), EXTENSIONS);
+        if let Some(dir) = dir {
+            picker.set_directory(dir)
+        } else {
+            picker
+        }
+    };
+    let saved = logo.strip_prefix(PREFIX).map(str::to_owned);
+    let mut import = None;
+    let mut remove = None;
+    let mut change = None;
+    let mut browse = false;
+    let mut error = None;
+    let compact = ui.available_width() < 440.;
+    ui.horizontal(|ui| {
+        ui::caption(ui, t, l("Logo", "Logo"));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = ui::button(
+                ui,
+                t,
+                Some(Icon::Image),
+                l("Minu logod", "My logos"),
+                Tone::Soft,
+            );
+            Popup::menu(&button)
+                .id(Id::new("pdf-logos"))
+                .align(RectAlign::BOTTOM_END)
+                .frame(ui::popup_frame(t).inner_margin(7))
+                .gap(5.)
+                .layout(Layout::top_down(Align::Min))
+                .show(|ui| {
+                    ui.set_width(290.);
+                    ui.spacing_mut().item_spacing = vec2(4., 2.);
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::Plus),
+                        l("Lisa logo failist…", "Add logo from file…"),
+                        "",
+                        false,
+                    ) {
+                        import = choose().pick_file();
+                    }
+                    if let Some(dir) = dir
+                        && saved.is_none()
+                        && !logo.is_empty()
+                        && ui::menu_item(
+                            ui,
+                            t,
+                            Some(Icon::Save),
+                            l("Salvesta praegune logo", "Save current logo"),
+                            "",
+                            false,
+                        )
+                    {
+                        let decoded = reader::decode(logo);
+                        if !decoded.contains(':')
+                            && !decoded.starts_with(['/', '\\'])
+                            && let Ok(path) = dir.join(decoded).canonicalize()
+                            && path.starts_with(dir)
+                        {
+                            import = Some(path);
+                        } else {
+                            error = Some(anyhow::anyhow!(l(
+                                "Logo puudub dokumendi kaustast.",
+                                "Logo not found in the document folder."
+                            )));
+                        }
+                    }
+                    ui::hairline(ui, t);
+                    match library.names() {
+                        Ok(names) if names.is_empty() => {
+                            ui::caption(ui, t, l("Salvestatud logosid pole", "No saved logos"));
+                        }
+                        Ok(names) => {
+                            ScrollArea::vertical().max_height(190.).show(ui, |ui| {
+                                for name in names {
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) =
+                                            ui.allocate_exact_size(vec2(54., 32.), Sense::hover());
+                                        ui.painter().rect_filled(rect, 4., Color32::WHITE);
+                                        if let Ok(path) = library.path(&name)
+                                            && let Some(Ok((id, size))) =
+                                                media.texture(ui, Media::File(path), t)
+                                        {
+                                            let scale = (46. / size.x).min(26. / size.y);
+                                            ui.painter().image(
+                                                id,
+                                                Rect::from_center_size(rect.center(), size * scale),
+                                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                                                Color32::WHITE,
+                                            );
+                                        }
+                                        let on = saved.as_ref() == Some(&name);
+                                        if ui
+                                            .add_sized(
+                                                [185., 32.],
+                                                Button::selectable(on, &name).truncate(),
+                                            )
+                                            .on_hover_text(&name)
+                                            .clicked()
+                                        {
+                                            change = Some(format!("{PREFIX}{name}"));
+                                        }
+                                        if ui::icon_button(
+                                            ui,
+                                            t,
+                                            Icon::Trash,
+                                            l("Eemalda salvestatud logo", "Remove saved logo"),
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            remove = Some(name);
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            ui.label(e.to_string());
+                        }
+                    }
+                    ui::hairline(ui, t);
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::X),
+                        l("Ilma logota", "No logo"),
+                        "",
+                        logo.is_empty(),
+                    ) {
+                        change = Some(String::new());
+                    }
+                });
+            if dir.is_some() {
+                let tip = l(
+                    "Vali fail dokumendi kaustast",
+                    "Choose a file in the document folder",
+                );
+                browse = ui::button(
+                    ui,
+                    t,
+                    Some(Icon::FolderOpen),
+                    if compact {
+                        ""
+                    } else {
+                        l("Vali fail…", "Browse…")
+                    },
+                    Tone::Soft,
+                )
+                .on_hover_text(tip)
+                .clicked();
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if let Some(name) = &saved {
+                    ui.add(Label::new(RichText::new(name).font(ui::semi(13.5))).truncate())
+                        .on_hover_text(l("Salvestatud selles arvutis", "Saved on this computer"));
+                } else {
+                    ui.add(
+                        TextEdit::singleline(logo)
+                            .margin(Margin::symmetric(10, 7))
+                            .font(ui::sans(13.5))
+                            .desired_width(f32::INFINITY)
+                            .hint_text(l(
+                                "Pildifail dokumendi kaustas",
+                                "Image in the document folder",
+                            )),
+                    );
+                }
+            });
+        });
+    });
+    if let Some(e) = error {
+        return Err(e);
+    }
+    if let Some(path) = import {
+        *logo = format!("{PREFIX}{}", library.import(&path)?);
+    } else if let Some(name) = remove {
+        let question = if et {
+            format!(
+                "Kas eemaldada „{name}“ salvestatud logode hulgast? Seda kasutavates dokumentides tuleb siis valida uus logo. Algne pildifail jääb alles."
+            )
+        } else {
+            format!(
+                "Remove “{name}” from saved logos? Documents using it will need a new logo. The original image will be kept."
+            )
+        };
+        if rfd::MessageDialog::new()
+            .set_title(l("Eemalda logo", "Remove logo"))
+            .set_description(question)
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+        {
+            fs::remove_file(library.path(&name)?)?;
+            media.clear();
+            if saved.as_ref() == Some(&name) {
+                logo.clear();
+            }
+        }
+    } else if let Some(value) = change {
+        *logo = value;
+    } else if browse
+        && let Some(dir) = dir
+        && let Some(file) = choose().pick_file()
+    {
+        let path = file.canonicalize()?;
+        if let Ok(relative) = path.strip_prefix(dir) {
+            *logo = relative
+                .to_string_lossy()
+                .replace('\\', "/")
+                .replace('%', "%25");
+        } else {
+            let question = l(
+                "Fail on väljaspool dokumendi kausta. Kas salvestada koopia Mardiqi logode hulka?",
+                "This file is outside the document folder. Save a copy in My logos?",
+            );
+            if rfd::MessageDialog::new()
+                .set_title(l("Minu logod", "My logos"))
+                .set_description(question)
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes
+            {
+                *logo = format!("{PREFIX}{}", library.import(&path)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn pdf_fields(
+    ui: &mut Ui,
+    t: &Theme,
+    et: bool,
+    themes: &[Theme],
+    settings: &mut pdf::Settings,
+    dir: Option<&std::path::Path>,
+    media: &mut MediaCache,
+) -> Option<anyhow::Error> {
+    let l = |a: &'static str, b: &'static str| if et { a } else { b };
+    let label = |ui: &mut Ui, s: &str| {
+        ui.label(RichText::new(s).font(ui::semi(12.5)).color(t.muted()));
+    };
+    let field = |ui: &mut Ui, value: &mut String, rows: usize, align: Align| {
+        ui.add(
+            TextEdit::multiline(value)
+                .desired_rows(rows)
+                .horizontal_align(align)
+                .margin(Margin::symmetric(10, 7))
+                .font(ui::sans(13.5))
+                .desired_width(f32::INFINITY),
+        );
+    };
+    ui.spacing_mut().item_spacing.y = 6.;
+    ui.spacing_mut().interact_size.y = 29.;
+    ui.spacing_mut().button_padding = vec2(10., 5.);
+    let stacked = ui.available_width() < 545.;
+    let options = |ui: &mut Ui, i: usize, settings: &mut pdf::Settings| match i {
+        0 => {
+            label(ui, l("Stiil", "Style"));
+            let old = settings.style.clone();
+            ComboBox::from_id_salt("pdf-theme")
+                .width(ui.available_width())
+                .selected_text(&settings.style)
+                .show_ui(ui, |ui| {
+                    for theme in themes {
+                        ui.selectable_value(&mut settings.style, theme.name.clone(), &theme.name);
+                    }
+                });
+            if old != settings.style {
+                settings.report = pdf::Settings::report_style(&settings.style);
+            }
+        }
+        1 => {
+            label(ui, l("Kujundus", "Layout"));
+            let standard = l("Tavaline", "Standard");
+            let report = l("Seletuskiri", "Report");
+            let layout = ComboBox::from_id_salt("pdf-layout")
+                .width(ui.available_width())
+                .selected_text(if settings.report { report } else { standard })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut settings.report, false, standard);
+                    ui.selectable_value(&mut settings.report, true, report);
+                });
+            layout.response.on_hover_text(l(
+                "Seletuskirjas on ühevärvilised suurtähtedega pealkirjad ja rööpjoondatud tekst.",
+                "Report uses single-colour uppercase headings and justified paragraphs.",
+            ));
+        }
+        _ => {
+            if !stacked {
+                label(ui, l("Esimene leht", "First page"));
+            }
+            ui.checkbox(&mut settings.cover, l("Tiitelleht", "Cover page"))
+                .on_hover_text(l(
+                    "Kujunda esimese leheküljepiirini jääv sisu tiitellehena.",
+                    "Style content before the first page break as a cover.",
+                ));
+        }
+    };
+    if stacked {
+        for i in 0..3 {
+            options(ui, i, settings);
+        }
+    } else {
+        ui.columns(3, |cols| {
+            for (i, col) in cols.iter_mut().enumerate() {
+                options(col, i, settings);
+            }
+        });
+    }
+    ui.add_space(9.);
+    ui.label(RichText::new(l("Päis", "Header")).font(ui::semi(15.)));
+    let header_labels = if settings.report {
+        [
+            l("Töö andmed", "Job details"),
+            l("Projekti andmed", "Project details"),
+        ]
+    } else {
+        [l("Vasakul", "Left"), l("Paremal", "Right")]
+    };
+    let footer_labels = [
+        l("Vasakul", "Left"),
+        l("Keskel", "Centre"),
+        l("Paremal", "Right"),
+    ];
+    use pdf::FieldAlign::{self, Center, Left, Right};
+    let fields = |ui: &mut Ui,
+                  values: &mut [String],
+                  sides: &mut [Option<FieldAlign>],
+                  defaults: &[FieldAlign],
+                  labels: &[&str],
+                  rows| {
+        let edit = |col: &mut Ui, i: usize, value: &mut String, side: &mut Option<FieldAlign>| {
+            let choices = [Left, Center, Right];
+            let current = side.unwrap_or(defaults[i]);
+            let selected = choices.iter().position(|&a| a == current).unwrap();
+            col.horizontal(|ui| {
+                label(ui, labels[i]);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let items = [
+                        (Icon::AlignLeft, l("Joonda vasakule", "Align left")),
+                        (Icon::AlignCenter, l("Joonda keskele", "Centre")),
+                        (Icon::AlignRight, l("Joonda paremale", "Align right")),
+                    ];
+                    let id = if rows == 3 {
+                        ["header-left", "header-right"][i]
+                    } else {
+                        ["footer-left", "footer-center", "footer-right"][i]
+                    };
+                    if let Some(n) = ui::segmented(ui, t, id, &items, selected, true) {
+                        *side = (choices[n] != defaults[i]).then_some(choices[n]);
+                    }
+                });
+            });
+            let align = match side.unwrap_or(defaults[i]) {
+                Left => Align::Min,
+                Center => Align::Center,
+                Right => Align::Max,
+            };
+            field(col, value, rows, align);
+        };
+        if stacked {
+            for (i, (value, side)) in values.iter_mut().zip(sides).enumerate() {
+                edit(ui, i, value, side);
+            }
+        } else {
+            ui.columns(values.len(), |cols| {
+                for (i, (value, side)) in values.iter_mut().zip(sides).enumerate() {
+                    edit(&mut cols[i], i, value, side);
+                }
+            });
+        }
+    };
+    fields(
+        ui,
+        &mut settings.header,
+        &mut settings.header_align,
+        &[Left, if settings.report { Left } else { Right }],
+        &header_labels,
+        3,
+    );
+    let logo_error = logo_picker(ui, t, et, &mut settings.logo, dir, media).err();
+    ui.add_space(9.);
+    ui.label(RichText::new(l("Jalus", "Footer")).font(ui::semi(15.)));
+    fields(
+        ui,
+        &mut settings.footer,
+        &mut settings.footer_align,
+        &[Left, Center, Right],
+        &footer_labels,
+        2,
+    );
+    ui.label(
+        RichText::new(l(
+            "{page}  lehekülje number      ·      {pages}  lehekülgede arv",
+            "{page}  page number      ·      {pages}  total pages",
+        ))
+        .font(ui::sans(12.5))
+        .color(t.muted()),
+    );
+
+    logo_error
+}
+
+impl App {
+    pub(super) fn start_pdf(&mut self) {
+        if self.pdf_job.is_some() {
+            self.say(self.tr("PDF-i loomine on pooleli", "PDF export in progress"));
+            return;
+        }
+        match pdf::Settings::new(&self.doc.text, self.look()) {
+            Ok(mut settings) => {
+                if !self.prefs.themes().iter().any(|t| t.name == settings.style) {
+                    settings.style = self.look().name.clone();
+                }
+                self.pdf_dialog = Some(settings);
+            }
+            Err(e) => self.fail(format!("{e:#}")),
+        }
+    }
+
+    pub(super) fn pdf_ui(&mut self, ctx: &Context, t: &Theme) {
+        if let Some(job) = &self.pdf_job {
+            match job.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(Ok(())) => self.say(self.tr("PDF salvestatud", "PDF saved")),
+                Ok(Err(e)) => self.fail(format!("{e:#}")),
+                Err(_) => self.fail(self.tr("PDF-i loomine ebaõnnestus", "PDF export failed")),
+            }
+            self.pdf_job = None;
+        }
+        let Some(mut settings) = self.pdf_dialog.take() else {
+            return;
+        };
+        let et = self.prefs.et;
+        let l = |a: &'static str, b: &'static str| if et { a } else { b };
+        let mut export = false;
+        let mut cancel = false;
+        let themes = self.prefs.themes();
+        let width = (ctx.content_rect().width() - 72.).clamp(265., 730.);
+        let dir = match &self.doc.origin {
+            Origin::File(path) => path.parent(),
+            _ => None,
+        };
+        let mut logo_error = None;
+        modal(ctx, t, "export-pdf", width, |ui| {
+            ui.horizontal(|ui| {
+                title(ui, l("Ekspordi PDF-iks", "Export PDF"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("A4   ·   210 × 297 mm")
+                            .font(ui::sans(12.5))
+                            .color(t.muted()),
+                    );
+                });
+            });
+            ui::hairline(ui, t);
+            let remember = !self.read_only && pdf::Settings::can_remember(&self.doc.text);
+            let remember_label = l("Salvesta sätted dokumenti", "Save settings in document");
+            ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .max_height((ctx.content_rect().height() - 190.).max(112.))
+                .show(ui, |ui| {
+                    logo_error =
+                        pdf_fields(ui, t, et, &themes, &mut settings, dir, &mut self.media);
+                    if width < 545. && remember {
+                        ui.checkbox(&mut settings.remember, remember_label);
+                    }
+                });
+            ui::hairline(ui, t);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                export = ui::button(
+                    ui,
+                    t,
+                    Some(Icon::Save),
+                    l("Salvesta PDF…", "Save PDF…"),
+                    Tone::Primary,
+                )
+                .clicked();
+                cancel = ui::button(ui, t, None, l("Loobu", "Cancel"), Tone::Ghost).clicked();
+                if width >= 545. && remember {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.checkbox(&mut settings.remember, remember_label)
+                    });
+                }
+            });
+        });
+        if let Some(error) = logo_error {
+            self.fail(error);
+        }
+        if cancel {
+            return;
+        }
+        if export {
+            let name = PathBuf::from(&self.doc.title).with_extension("pdf");
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .set_file_name(name.to_string_lossy());
+            if let Origin::File(p) = &self.doc.origin
+                && let Some(dir) = p.parent()
+            {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.save_file() {
+                let theme = themes
+                    .into_iter()
+                    .find(|t| t.name == settings.style)
+                    .unwrap_or_else(|| t.clone());
+                if settings.remember {
+                    let updated = settings.with_metadata(&self.doc.text);
+                    if updated != *self.doc.text {
+                        self.changed(updated);
+                        self.reparse();
+                        self.reading.heights.clear();
+                    }
+                }
+                let job = pdf::Export::new(&self.doc, settings);
+                let (tx, rx) = mpsc::channel();
+                let ctx = ctx.clone();
+                self.pdf_job = Some(rx);
+                std::thread::spawn(move || {
+                    let result = job.write(&theme, &path);
+                    let _ = tx.send(result);
+                    ctx.request_repaint();
+                });
+                return;
+            }
+        }
+        self.pdf_dialog = Some(settings);
+    }
 }

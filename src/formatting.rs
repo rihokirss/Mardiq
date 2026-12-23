@@ -135,6 +135,159 @@ pub fn source_newlines(before: &str, mut after: String) -> String {
     after.replace_range(start..end, &add);
     after
 }
+/// Add or remove one quotation level without stripping headings, lists or inline markup.
+pub fn quote(source: &str, range: Range<usize>, remove: bool) -> (String, usize) {
+    let a = source[..range.start].rfind('\n').map_or(0, |p| p + 1);
+    let b = source[range.end..]
+        .find('\n')
+        .map_or(source.len(), |p| range.end + p);
+    let mut next = source[..a].to_owned();
+    let mut at = range.start;
+    for (i, line) in source[a..b].split('\n').enumerate() {
+        if i > 0 {
+            next.push('\n');
+        }
+        if remove {
+            let plain = line.trim_start_matches([' ', '\t']);
+            let indent = line.len() - plain.len();
+            let rest = plain
+                .strip_prefix('>')
+                .map_or(plain, |s| s.strip_prefix(' ').unwrap_or(s));
+            next.push_str(&line[..indent]);
+            next.push_str(rest);
+            if i == 0 {
+                at = a + (range.start - a).saturating_sub(plain.len() - rest.len());
+            }
+        } else {
+            next.push_str("> ");
+            next.push_str(line);
+            if i == 0 {
+                at += 2;
+            }
+        }
+    }
+    next.push_str(&source[b..]);
+    (next, at)
+}
+
+/// Delete a whole object and one adjacent paragraph separator, leaving unrelated text intact.
+pub fn remove_object(source: &str, mut range: Range<usize>) -> (String, usize) {
+    let line = source[..range.start].rfind('\n').map_or(0, |i| i + 1);
+    let end = range.start + source[range.clone()].trim_end_matches(['\r', '\n']).len();
+    let line_end = source[end..].find('\n').map_or(source.len(), |i| end + i);
+    if source[line..range.start].trim().is_empty() && source[end..line_end].trim().is_empty() {
+        range.start = line;
+        range.end = (line_end + 1).min(source.len());
+        let tail = &source[range.end..];
+        if tail.starts_with("\r\n") {
+            range.end += 2;
+        } else if tail.starts_with('\n') {
+            range.end += 1;
+        } else if range.end == source.len() {
+            let limit = crate::pdf::front_matter(source).map_or(0, |(_, n)| n);
+            let before = &source[limit..range.start];
+            if before.ends_with("\r\n\r\n") {
+                range.start -= 4;
+            } else if before.ends_with("\n\n") {
+                range.start -= 2;
+            }
+        }
+    }
+    let at = range.start;
+    let mut next = source.to_owned();
+    next.replace_range(range, "");
+    (next, at)
+}
+
+/// Move a complete Markdown list item, including continuation lines and child items.
+pub fn indent_item(source: &str, caret: usize, outdent: bool) -> Option<(String, usize)> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let start = crate::pdf::front_matter(source).map_or(0, |(_, n)| n);
+    let at = caret.checked_sub(start)?;
+    let raw = &source[start..];
+    let mut previous = Vec::new();
+    let mut current = None;
+    let line_start = |at: usize| raw[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line = line_start(at);
+    for (event, r) in Parser::new_ext(
+        raw,
+        pulldown_cmark::Options::ENABLE_TASKLISTS | pulldown_cmark::Options::ENABLE_TABLES,
+    )
+    .into_offset_iter()
+    {
+        if r.start > at {
+            break;
+        }
+        if matches!(event, Event::Start(Tag::Item)) {
+            if r.start >= line && r.end >= at {
+                current = Some(r);
+                break;
+            }
+            previous.push(r);
+        }
+    }
+    let item = current?;
+    let indent = &raw[line..item.start];
+    if !indent.trim().is_empty() {
+        return None;
+    }
+    let old = indent.len();
+    let mut target = None;
+    for prev in previous.iter().rev() {
+        let left = line_start(prev.start);
+        let prefix = &raw[left..prev.start];
+        if !prefix.trim().is_empty() {
+            break;
+        }
+        if outdent {
+            if prev.end > item.start && prefix.len() < old {
+                target = Some(prefix.len());
+                break;
+            }
+        } else if prefix.len() <= old {
+            if prev.end > item.start || !raw[prev.end..item.start].trim().is_empty() {
+                break;
+            }
+            let rest = &raw[prev.start..prev.end];
+            let marker = rest.split_whitespace().next()?;
+            let spaces = rest[marker.len()..]
+                .bytes()
+                .take_while(|c| *c == b' ')
+                .count()
+                .clamp(1, 4);
+            target = Some(prefix.len() + marker.len() + spaces);
+            break;
+        }
+    }
+    let new = if outdent {
+        target.unwrap_or(0)
+    } else {
+        target?
+    };
+    if old == new || (!outdent && new < old) {
+        return None;
+    }
+    let mut body = String::new();
+    for part in raw[line..item.end].split_inclusive('\n') {
+        if part.trim().is_empty() {
+            body.push_str(part);
+        } else if new > old {
+            body.push_str(&" ".repeat(new - old));
+            body.push_str(part);
+        } else {
+            let remove = part
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count()
+                .min(old - new);
+            body.push_str(&part[remove..]);
+        }
+    }
+    let mut result = source.to_owned();
+    result.replace_range(start + line..start + item.end, &body);
+    Some((result, caret - old + new))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +308,49 @@ mod tests {
         assert!(cut("c", "d").unwrap().contains("- [ ] cd\n"));
         assert_eq!(cut("d", "e"), None);
         assert_eq!(markers("  1. [x] õ"), 9);
+    }
+    #[test]
+    fn indent_moves_children_and_respects_numbered_markers() {
+        let s = "5. STANDARDID\r\n- Üks\r\n  - Kaks\r\n6. JUHENDID";
+        let at = s.find("Üks").unwrap();
+        let (nested, caret) = indent_item(s, at, false).unwrap();
+        assert_eq!(
+            nested,
+            "5. STANDARDID\r\n   - Üks\r\n     - Kaks\r\n6. JUHENDID"
+        );
+        assert_eq!(
+            indent_item(&nested, caret, true).unwrap(),
+            (s.to_owned(), at)
+        );
+        let s = "10. A\n11. B\n12. C";
+        assert!(
+            indent_item(s, s.find('B').unwrap(), false)
+                .unwrap()
+                .0
+                .contains("\n    11. B")
+        );
+        assert!(indent_item(s, s.find('A').unwrap(), false).is_none());
+    }
+    #[test]
+    fn reversible_quote_and_object_removal() {
+        let src = "### Üks\r\nJätkub";
+        let (quoted, _) = quote(src, 0..src.len(), false);
+        assert_eq!(quote(&quoted, 0..quoted.len(), true).0, src);
+        for object in [
+            "---",
+            "![Pilt](a.png)",
+            "$$x^2$$",
+            "~~~rust\nlet a = 1;\n~~~",
+            "| A | B |\n|---|---|\n| 1 | 2 |",
+        ] {
+            let s = format!("Enne\n\n{object}\n\nPärast");
+            let rows = crate::markdown::parse(&s);
+            let range = match &rows[1].kind {
+                crate::markdown::Kind::Cell { table, .. } => table.clone(),
+                _ => rows[1].range.clone(),
+            };
+            assert_eq!(remove_object(&s, range).0, "Enne\n\nPärast", "{s}");
+        }
     }
     #[test]
     fn selected_word_and_lists() {

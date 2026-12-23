@@ -63,6 +63,10 @@ icons!(
     Undo2,
     Workflow,
     X,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    Square,
 );
 impl Icon {
     pub fn image(self, tint: Color32, size: f32) -> Image<'static> {

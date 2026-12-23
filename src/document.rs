@@ -11,6 +11,7 @@ use std::{
 #[derive(Default)]
 pub struct Args {
     pub file: Option<PathBuf>,
+    pub pdf: Option<PathBuf>,
     pub view: Option<bool>,
     pub host: bool,
     pub line: usize,
@@ -30,6 +31,10 @@ impl Args {
                 match arg.to_str() {
                     Some("--") => {
                         literal = true;
+                        continue;
+                    }
+                    Some("--export-pdf") => {
+                        a.pdf = Some(args.next().context("Missing PDF path")?.into());
                         continue;
                     }
                     Some("--view") => {

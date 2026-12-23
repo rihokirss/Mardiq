@@ -1,13 +1,15 @@
 [package]
 name = "mardiq"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 description = "Native Markdown reader and editor"
 
 [dependencies]
 anyhow = "1"
+arboard = "3.7"
 base64 = "0.22"
 directories = "6"
+dejavu = "2.37"
 eframe = { version = "0.34.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
 egui_extras = { version = "0.34.3", features = ["svg", "image"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp"] }
@@ -23,6 +25,9 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"
+yaml-rust = "0.4"
+typst-as-lib = { version = "0.18", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
+typst-pdf = "0.15"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3"
 open = "5"

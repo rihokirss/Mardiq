@@ -10,6 +10,7 @@ use crate::{
     formatting,
     markdown::{self, Block, Kind},
     media::{Media, MediaCache},
+    pdf,
     reader::{self, Jump, Page, Reading, byte_at},
     syntax::{self, Highlighter},
     theme::{Appearance, Placement, Preferences, Theme, color, mix},
@@ -246,8 +247,10 @@ pub struct App {
     focus_find: bool,
     source_cursor: Option<usize>,
     menu_link: Option<ribbon::LinkForm>,
-    table: Option<(usize, usize)>,
+    table: Option<(usize, usize, bool)>,
     expression: Option<Expression>,
+    pdf_dialog: Option<pdf::Settings>,
+    pdf_job: Option<mpsc::Receiver<Result<()>>>,
     toast: Option<Toast>,
     pending: Option<Pending>,
     allow_close: bool,
@@ -310,13 +313,19 @@ impl App {
             menu_link: None,
             table: None,
             expression: None,
+            pdf_dialog: None,
+            pdf_job: None,
             toast: None,
             pending: None,
             allow_close: false,
             recovery: None,
             draft_due: None,
             drafts: Drafts::new(),
-            updates: Updates::start(ctx.clone()),
+            updates: if cfg!(test) {
+                Updates::default()
+            } else {
+                Updates::start(ctx.clone())
+            },
             words: 0,
             title: String::new(),
             window_look: None,
@@ -334,11 +343,13 @@ impl App {
         } else {
             a.return_to_place();
         }
-        a.check_draft();
-        if let Some(error) = update::take_error() {
-            a.fail(error);
+        if !cfg!(test) {
+            a.check_draft();
+            if let Some(error) = update::take_error() {
+                a.fail(error);
+            }
+            a.capture_setup(ctx);
         }
-        a.capture_setup(ctx);
         a
     }
     fn capture_setup(&mut self, ctx: &Context) {
@@ -351,6 +362,19 @@ impl App {
             .split(',')
         {
             match part.split_once('=').unwrap_or((part, "")) {
+                ("pdf", _) => self.start_pdf(),
+                ("logos", _) => {
+                    self.start_pdf();
+                    Popup::open_id(ctx, Id::new("pdf-logos"));
+                }
+                ("ribbon", key) => {
+                    let icon = match key {
+                        "list" => Icon::List,
+                        "insert" => Icon::Plus,
+                        _ => Icon::Type,
+                    };
+                    Popup::open_id(ctx, Id::new(("ribbon", icon as u8)));
+                }
                 ("source", _) => self.source = true,
                 ("read", _) => self.read_only = true,
                 ("gallery", _) => self.gallery = true,
@@ -369,7 +393,19 @@ impl App {
                 ("leave", _) => self.pending = Some(Pending::Close),
                 ("toast", text) => self.say(text),
                 ("link", _) => self.link_form(false),
-                ("table", _) => self.table = Some((3, 3)),
+                ("table", value) => self.table = Some((3, 4, value != "plain")),
+                ("cell", value) => {
+                    if let Some((ix, b)) = self
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| matches!(b.kind, Kind::Cell { .. }))
+                        .nth(value.parse().unwrap_or(0))
+                    {
+                        self.go(b.location(&self.doc.text, 0, false), true, Jump::Near);
+                        self.reading.active = Some(ix);
+                    }
+                }
                 ("dirty", _) => {
                     self.read_only = false;
                     self.changed(format!("{} ", self.doc.text));
@@ -539,6 +575,7 @@ impl App {
     }
     fn load(&mut self, doc: Document) {
         self.keep_place();
+        self.pdf_dialog = None;
         self.doc = doc;
         self.theme = self.prefs.for_doc(&self.doc.key(), self.dark);
         self.reading = Reading::default();
@@ -587,6 +624,10 @@ impl App {
         }
     }
     fn request(&mut self, action: Pending, ctx: &Context) {
+        if matches!(action, Pending::Close) && self.pdf_job.is_some() {
+            self.say(self.tr("PDF-i loomine on pooleli", "PDF export in progress"));
+            return;
+        }
         if self.doc.dirty() {
             self.pending = Some(action)
         } else {
@@ -675,11 +716,8 @@ impl App {
             return;
         }
         self.read_only = reading;
-        if reading {
-            self.reading.active = None;
-        } else {
-            self.go(self.reading.caret, true, Jump::Near);
-        }
+        self.source_cursor = None;
+        self.reading.switch_mode(reading);
     }
     fn close_find(&mut self) {
         self.find = false;
@@ -769,6 +807,13 @@ impl App {
         };
         let Some(b) = self.rows.get(ix) else { return };
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if b.indent > 0 && !matches!(b.kind, Kind::Cell { .. }) {
+            let outdent = ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab));
+            if outdent || key(Key::Tab) {
+                self.indent_item(outdent);
+                return;
+            }
+        }
         let target = if self.reading.first_line && key(Key::ArrowUp) {
             ix.checked_sub(1)
         } else if self.reading.last_line && key(Key::ArrowDown) {
@@ -812,7 +857,8 @@ impl App {
                 return;
             }
         }
-        if !key(Key::Enter) {
+        let presses = ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, Key::Enter));
+        if presses == 0 {
             return;
         }
         if let Kind::Cell { .. } = b.kind {
@@ -857,30 +903,42 @@ impl App {
         } else {
             "\n"
         };
-        let insertion = if prefix.is_empty() {
+        let mut insertion = if prefix.is_empty() {
             eol.repeat(2)
         } else {
             format!("{eol}{prefix}")
         };
+        if let Kind::Heading(n) = b.kind {
+            insertion.push_str(&"#".repeat(n as usize));
+            insertion.push(' ');
+        }
+        // egui can deliver several keystrokes in one frame.
+        let insertion = insertion.repeat(presses);
         let at = pos + insertion.len();
         let (quote, group, level) = (b.quote, b.group, b.indent);
         let mut s = self.doc.text.to_string();
         s.replace_range(range, &insertion);
         self.changed(s);
         self.reparse();
-        if self.doc.text[at..].starts_with(['\r', '\n']) || at == self.doc.text.len() {
-            // An empty paragraph has no parsed block yet; stand one in so the caret has a home.
+        if !prefix.is_empty()
+            && (self.doc.text[at..].starts_with(['\r', '\n']) || at == self.doc.text.len())
+            && !self
+                .rows
+                .iter()
+                .any(|b| b.range.contains(&at) || b.range.end == at)
+        {
+            // Empty list and quote markers can be omitted by CommonMark.
             let rows = Arc::make_mut(&mut self.rows);
             let ix = rows.partition_point(|b| b.range.start < at);
-            let listed = !prefix.is_empty() && quote.is_none();
+            let listed = quote.is_none();
             rows.insert(
                 ix,
                 Block {
                     range: at..at,
                     prefix: if listed { "•".into() } else { String::new() },
                     indent: if listed { level.max(1) } else { 0 },
-                    quote: quote.filter(|_| !prefix.is_empty()),
-                    group: if prefix.is_empty() { 0 } else { group },
+                    quote,
+                    group,
                     ..Default::default()
                 },
             );
@@ -898,11 +956,27 @@ impl App {
     fn shortcut(&mut self, ctx: &Context) {
         let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
         let ctrl = Modifiers::COMMAND;
+        if ctx.input(|i| i.viewport().close_requested()) && self.pdf_job.is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.say(self.tr("PDF-i loomine on pooleli", "PDF export in progress"));
+            return;
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.doc.dirty() {
+            self.pdf_dialog = None;
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
         }
         if self.pending.is_some() || self.recovery.is_some() {
+            return;
+        }
+        if self.pdf_dialog.is_some() {
+            if key(Modifiers::NONE, Key::Escape) {
+                self.pdf_dialog = None;
+            }
+            return;
+        }
+        if key(ctrl, Key::P) {
+            self.start_pdf();
             return;
         }
         if key(Modifiers::NONE, Key::F10) {
@@ -977,6 +1051,13 @@ impl App {
         }
         if key(Modifiers::NONE, Key::F4) && self.read_only {
             self.set_reading(false);
+        }
+        // egui-winit consumes Ctrl+V key-down even when the clipboard has
+        // no text. Its key-up still reaches us for bitmap-only pastes.
+        if !self.read_only && !self.sample && !self.gallery && !self.find
+            && ctx.input(|i|i.events.iter().any(|e| matches!(e,Event::Key{key:Key::V,pressed:false,modifiers,..} if modifiers.command)))
+            && let Err(e)=self.paste_picture() {
+            self.fail(e);
         }
         self.block_keys(ctx);
         if !self.read_only {
@@ -1077,6 +1158,7 @@ impl App {
         } else {
             reader::document_edit(ui, edit)
         };
+        self.reading.focus_in_view(ui, &o);
         self.reading.track_selection(&o.response);
         if let Some((ch, hit)) = reveal {
             let line = o
@@ -1135,8 +1217,13 @@ impl App {
             expression: None,
         };
         page.render(ui);
+        page.state.focus_visible = false;
         let expression = page.expression;
         let change = page.change.take();
+        if let Some((ix, action)) = page.state.object_action.take() {
+            self.object_action(ix, action);
+            return;
+        }
         if let Some(block) = expression {
             self.expression = Some(Expression {
                 text: block.text.clone(),
@@ -1145,6 +1232,17 @@ impl App {
         }
         if let Some(s) = change {
             self.changed(s);
+            // TextEdit's cursor already refers to the new text. Resolve it
+            // against the new spans before the next frame handles Enter.
+            self.reparse();
+            if let Some(id) = self.reading.edit_id
+                && ui.memory(|m| m.has_focus(id))
+                && let Some(cursor) =
+                    TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range())
+                && let Some(b) = self.reading.active.and_then(|i| self.rows.get(i))
+            {
+                self.reading.set_cursor(b, &self.doc.text, cursor);
+            }
         }
     }
     /// egui describes every glyph of a text field to assistive technology on every frame. For a
@@ -1318,6 +1416,7 @@ impl eframe::App for App {
         self.side(root, ctx, &t);
         self.page(root, ctx, &t);
         self.dialogs(ctx, &t);
+        self.pdf_ui(ctx, &t);
         self.toast(ctx, &t);
         self.drop_hint(ctx, &t);
         if let Some(version) = self.updates.news() {
@@ -1353,6 +1452,88 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ribbon_before_first_click_preserves_hidden_metadata() {
+        let cc = eframe::CreationContext::_new_kittest(Context::default());
+        let mut app = App::new(
+            &cc,
+            Document::new(
+                "test".into(),
+                "---\npdf-layout: report\n---\n\nEsimene\n\nTeine".into(),
+            ),
+            Preferences::default(),
+            Args {
+                view: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(&app.doc.text[app.target_range(true)], "Esimene");
+        app.reading.first = 1;
+        app.set_prefix("- [ ] ");
+        assert_eq!(
+            &*app.doc.text,
+            "---\npdf-layout: report\n---\n\nEsimene\n\n- [ ] Teine"
+        );
+        app.drafts.finish();
+    }
+
+    #[test]
+    fn enter_continues_headings_and_keeps_each_paragraph() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(
+            &cc,
+            Document::new("test".into(), "## Üks".into()),
+            Preferences::default(),
+            Args {
+                view: Some(false),
+                ..Default::default()
+            },
+        );
+        let theme = app.theme.clone();
+        let frame = |app: &mut App, events: Vec<Event>| {
+            let _ = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.block_keys(&ctx);
+                    app.reparse();
+                    app.content(ui, &theme);
+                },
+            );
+        };
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        app.go(app.doc.text.len(), true, Jump::Near);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![enter.clone()]);
+        frame(&mut app, vec![Event::Text("Kaks".into())]);
+        assert_eq!(&*app.doc.text, "## Üks\n\n## Kaks");
+        frame(&mut app, vec![enter.clone()]);
+        assert_eq!(&*app.doc.text, "## Üks\n\n## Kaks\n\n## ");
+        app.set_prefix("");
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![Event::Text("Lõik".into())]);
+        frame(&mut app, vec![enter.clone()]);
+        frame(&mut app, vec![enter.clone()]);
+        frame(&mut app, vec![Event::Text("Lõpp".into())]);
+        frame(&mut app, vec![enter.clone(), enter]);
+        assert_eq!(
+            &*app.doc.text,
+            "## Üks\n\n## Kaks\n\nLõik\n\n\n\nLõpp\n\n\n\n"
+        );
+        assert_eq!(app.rows.len(), 7);
+        assert_eq!(app.reading.active, Some(6));
+        app.drafts.finish();
+    }
+
     #[test]
     fn search_ignores_case_and_reports_source_ranges() {
         let text = "Õun ja õunad. ÕUNAPUU! straße";

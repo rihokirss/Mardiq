@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mardiq
+Comment=Read and edit Markdown documents
+Comment[et]=Markdowni dokumentide lugemine ja muutmine
+Exec=mardiq %f
+Icon=mardiq
+Terminal=false
+Categories=Office;TextEditor;
+MimeType=text/markdown;text/x-markdown;

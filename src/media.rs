@@ -31,6 +31,9 @@ pub struct MediaCache {
     items: HashMap<u64, Option<TextureResult>>,
 }
 impl MediaCache {
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
     pub fn new(ctx: egui::Context) -> Self {
         let (send, jobs) = mpsc::channel::<Job>();
         let (done, receive) = mpsc::channel();
@@ -131,13 +134,13 @@ impl MediaCache {
         }
     }
 }
-fn load(j: &Job) -> Result<(egui::ColorImage, f32)> {
+pub fn encoded(media: &Media, theme: &Theme) -> Result<(Vec<u8>, bool)> {
     let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-    let (bytes, svg) = match &j.media {
+    Ok(match media {
         Media::Formula(expr, display) => {
             use ratex_types::{color::Color, math_style::MathStyle};
             let ast = ratex_parser::parser::parse(expr).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let [r, g, b] = j.theme.ink.map(|n| f32::from(n) / 255.);
+            let [r, g, b] = theme.ink.map(|n| f32::from(n) / 255.);
             let opts = ratex_layout::LayoutOptions::default()
                 .with_color(Color::new(r, g, b, 1.))
                 .with_style(if *display {
@@ -151,7 +154,7 @@ fn load(j: &Job) -> Result<(egui::ColorImage, f32)> {
                 &ratex_layout::to_display_list(&b),
                 &ratex_svg::SvgOptions {
                     embed_glyphs: true,
-                    font_size: j.theme.size as f64,
+                    font_size: theme.size as f64,
                     padding: 2.,
                     ..Default::default()
                 },
@@ -161,7 +164,7 @@ fn load(j: &Job) -> Result<(egui::ColorImage, f32)> {
         Media::Diagram(s) => {
             let mut opts = mermaid_rs_renderer::RenderOptions::default();
             let t = &mut opts.theme;
-            let look = &j.theme;
+            let look = theme;
             let (paper, ink, accent) = (hex(look.paper), hex(look.ink), hex(look.accent));
             let (soft, tint, rule) = (hex(look.code), hex(look.quote), hex(look.line));
             t.background = paper.clone();
@@ -231,7 +234,10 @@ fn load(j: &Job) -> Result<(egui::ColorImage, f32)> {
                 path.to_ascii_lowercase().ends_with(".svg"),
             )
         }
-    };
+    })
+}
+fn load(j: &Job) -> Result<(egui::ColorImage, f32)> {
+    let (bytes, svg) = encoded(&j.media, &j.theme)?;
     if !svg {
         let im = image::load_from_memory(&bytes)?.to_rgba8();
         return Ok((

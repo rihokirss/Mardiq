@@ -3,10 +3,15 @@ mod app;
 mod document;
 mod formatting;
 mod icons;
+mod logos;
 mod markdown;
 mod media;
+mod numbering;
+mod pdf;
+mod pictures;
 mod reader;
 mod syntax;
+mod tables;
 mod theme;
 mod ui;
 mod update;
@@ -22,6 +27,16 @@ fn run() -> anyhow::Result<()> {
     } else {
         app::handbook(prefs.et)
     };
+    if let Some(path) = &args.pdf {
+        let theme = prefs.for_doc(&doc.key(), false);
+        let settings = pdf::Settings::new(&doc.text, &theme)?;
+        let theme = prefs
+            .themes()
+            .into_iter()
+            .find(|t| t.name == settings.style)
+            .unwrap_or(theme);
+        return pdf::Export::new(&doc, settings).write(&theme, path);
+    }
     let title = format!("{} · Mardiq", doc.title);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(&title)
@@ -62,6 +77,9 @@ fn icon() -> egui::IconData {
 fn main() {
     if let Err(e) = run() {
         eprintln!("mardiq: {e}");
+        if std::env::args_os().any(|a| a == "--export-pdf") {
+            std::process::exit(1);
+        }
         rfd::MessageDialog::new()
             .set_title("Mardiq")
             .set_description(e.to_string())

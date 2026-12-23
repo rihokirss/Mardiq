@@ -58,11 +58,7 @@ fn job(ctx: &Context, b: &Block, t: &Theme, text: &str) -> LayoutJob {
         Some(n) => !t.serif || n >= 4,
         None => matches!(b.kind, Kind::Cell { header: true, .. }),
     };
-    let ink = if head == Some(6) {
-        t.muted()
-    } else {
-        color(t.ink)
-    };
+    let ink = color(t.ink);
     // Rows hang glyphs from their top, so the smaller code face would ride high. A shorter, centred
     // line box drops it onto the text baseline and keeps its background snug.
     let code_line = b.spans.iter().any(|s| s.mark.code).then(|| {
@@ -133,6 +129,61 @@ fn job(ctx: &Context, b: &Block, t: &Theme, text: &str) -> LayoutJob {
     }
     job
 }
+#[derive(Clone, Copy)]
+struct Wrap {
+    left: bool,
+    size: Vec2,
+}
+
+// Keep the text in a single galley so caret hit-testing and selection
+// continue across the change of line width below the picture.
+fn layout_paragraph(ui: &Ui, mut job: LayoutJob, width: f32, wrap: Option<Wrap>) -> Arc<Galley> {
+    job.wrap.max_width = width;
+    let Some(wrap) = wrap else {
+        return ui.fonts_mut(|f| f.layout_job(job));
+    };
+    job.wrap.max_width = (width - wrap.size.x).max(1.);
+    let mut gal = ui.fonts_mut(|f| f.layout_job(job));
+    let g = Arc::make_mut(&mut gal);
+    let count = g.rows.partition_point(|r| r.pos.y < wrap.size.y);
+    if wrap.left {
+        for r in &mut g.rows[..count] {
+            r.pos.x += wrap.size.x;
+        }
+    }
+    if count < g.rows.len() {
+        let chars = g.rows[..count]
+            .iter()
+            .map(|r| r.char_count_including_newline())
+            .sum();
+        let mut tail = (*g.job).clone();
+        let start = byte_at(&tail.text, chars);
+        tail.text.drain(..start);
+        for section in &mut tail.sections {
+            section.byte_range = section.byte_range.start.saturating_sub(start)
+                ..section.byte_range.end.saturating_sub(start);
+        }
+        tail.wrap.max_width = width;
+        let rest = ui.fonts_mut(|f| f.layout_job(tail));
+        let dy = g.rows[count].pos.y;
+        g.rows.truncate(count);
+        g.rows.extend(rest.rows.iter().cloned().map(|mut r| {
+            r.pos.y += dy;
+            r
+        }));
+    }
+    g.rect.max = pos2(width, g.rows.last().map_or(0., |r| r.rect().bottom()));
+    g.mesh_bounds = Rect::NOTHING;
+    g.num_vertices = 0;
+    g.num_indices = 0;
+    for r in &g.rows {
+        g.mesh_bounds |= r.visuals.mesh_bounds.translate(r.pos.to_vec2());
+        g.num_vertices += r.visuals.mesh.vertices.len();
+        g.num_indices += r.visuals.mesh.indices.len();
+    }
+    gal
+}
+
 fn decorate(painter: &Painter, gal: &Galley, origin: Pos2) {
     let marked = |s: Stroke| s.width == 0. && s.color != Color32::TRANSPARENT;
     let sections = &gal.job.sections;
@@ -313,12 +364,20 @@ pub enum Jump {
     /// Find results.
     Center,
 }
+#[derive(Clone, Copy)]
+pub enum ObjectAction {
+    Edit,
+    Delete,
+    Duplicate,
+    Header,
+}
 #[derive(Default)]
 pub struct Reading {
     pub active: Option<usize>,
     pub selection: Option<Range<usize>>,
     pub caret: usize,
     pub edit_id: Option<Id>,
+    pub object_action: Option<(usize, ObjectAction)>,
     selection_drag: Option<Id>,
     selected_rows: Range<usize>,
     pub first_line: bool,
@@ -330,9 +389,45 @@ pub struct Reading {
     pub jump: Option<(usize, Jump, u8)>,
     pub first: usize,
     pub focus_caret: Option<(usize, usize)>,
+    pub focus_visible: bool,
     pub heights: Vec<f32>,
 }
 impl Reading {
+    pub fn set_cursor(&mut self, b: &Block, source: &str, cursor: CCursorRange) {
+        let [a, z] = cursor.sorted_cursors();
+        let start = b.location(source, byte_at(&b.text, a.index), false);
+        self.caret = start;
+        self.selection = (!cursor.is_empty())
+            .then(|| start..b.location(source, byte_at(&b.text, z.index), true));
+    }
+    pub fn switch_mode(&mut self, reading: bool) {
+        self.active = None;
+        self.selection = None;
+        self.jump = None;
+        self.focus_caret = None;
+        self.focus_visible = !reading;
+    }
+
+    // Focus a line in the existing viewport. The old caret can be pages away,
+    // and even the first visible paragraph can start well above the viewport.
+    pub fn focus_in_view(&mut self, ui: &Ui, out: &text_edit::TextEditOutput) {
+        if !self.focus_visible {
+            return;
+        }
+        let visible = ui.clip_rect().intersect(out.response.rect);
+        if visible.height() < 8. || visible.width() <= 0. {
+            return;
+        }
+        let p = pos2(
+            out.galley_pos.x,
+            visible.top() + (visible.height() * 0.5).min(20.),
+        );
+        let at = out.galley.cursor_from_pos(p - out.galley_pos).index;
+        cursor(ui.ctx(), out.response.id, at, at);
+        self.focus_visible = false;
+        ui.request_repaint();
+    }
+
     pub fn track_selection(&mut self, response: &Response) {
         if response.is_pointer_button_down_on() {
             self.selection_drag = Some(response.id);
@@ -469,7 +564,7 @@ fn slice(rect: Rect, first: bool, last: bool, radius: f32, fill: Color32, edge: 
     }
     Shape::Vec(shapes)
 }
-fn decode(path: &str) -> String {
+pub fn decode(path: &str) -> String {
     let mut out = Vec::with_capacity(path.len());
     let bytes = path.as_bytes();
     let mut i = 0;
@@ -501,9 +596,9 @@ pub struct Page<'a> {
     pub expression: Option<Block>,
 }
 impl Page<'_> {
-    fn cell(&self, i: usize) -> Option<bool> {
+    fn cell(&self, i: usize) -> Option<usize> {
         match self.rows.get(i)?.kind {
-            Kind::Cell { header, .. } => Some(header),
+            Kind::Cell { ref table, .. } => Some(table.start),
             _ => None,
         }
     }
@@ -518,9 +613,7 @@ impl Page<'_> {
             return 0.;
         }
         let prev = &self.rows[i - 1];
-        if let Kind::Cell { header, .. } = b.kind
-            && self.cell(i - 1).is_some_and(|before| before || !header)
-        {
+        if self.cell(i).is_some() && self.cell(i) == self.cell(i - 1) {
             return 0.;
         }
         if b.group != 0 && b.group == prev.group {
@@ -600,6 +693,23 @@ impl Page<'_> {
                     end += 1
                 }
             }
+            let picture = matches!(self.rows[i].kind, Kind::Image(_)).then(|| {
+                crate::pictures::Placement::at(&self.doc.text, self.rows[i].range.start).0
+            });
+            let flow = picture.is_some_and(|p| p.wrap)
+                && self.rows.get(i + 1).is_some_and(|next| {
+                    matches!(next.kind, Kind::Body)
+                        && next.quote.is_none()
+                        && next.indent == 0
+                        && !next.text.is_empty()
+                        && !next
+                            .spans
+                            .iter()
+                            .any(|s| s.mark.image.is_some() || s.mark.math)
+                });
+            if flow {
+                end = i + 2;
+            }
             let y = ui.cursor().top() + skipped;
             let h = self.state.heights[i];
             let jump = self
@@ -656,16 +766,187 @@ impl Page<'_> {
                     weights = Some(self.columns(i, end - i));
                 }
                 self.table_row(ui, i, end, &weights.as_ref().unwrap().1);
+            } else if let Some(p) = picture {
+                self.picture(ui, i, p, flow);
             } else if self.rows[i].quote.is_some() {
                 self.quoted(ui, i);
             } else {
                 self.item(ui, i);
+            }
+            if !self.readonly {
+                self.object_menu(ui, i, y + gap, ui.cursor().top());
             }
             self.state.heights[i] = (ui.cursor().top() - y).max(1.);
             i = end;
         }
         if skipped > 0. {
             ui.add_space(skipped);
+        }
+    }
+    fn object_menu(&mut self, ui: &mut Ui, i: usize, top: f32, bottom: f32) {
+        use ObjectAction::*;
+        let b = &self.rows[i];
+        let t = self.t;
+        let l = |e, a| if self.et { e } else { a };
+        let edit = match &b.kind {
+            Kind::Image(_) => Some(l("Pildi sätted…", "Image settings…")),
+            Kind::Code(lang) if lang == "mermaid" => Some(l("Muuda diagrammi…", "Edit diagram…")),
+            Kind::Code(_) => Some(l("Muuda koodi…", "Edit code…")),
+            Kind::Math(_) => Some(l("Muuda valemit…", "Edit equation…")),
+            Kind::Cell { .. } => Some(l("Tabeli tööriistad", "Table tools")),
+            Kind::Rule => None,
+            _ if b.quote.is_some() => Some(l("Eemalda tsitaat", "Remove block quote")),
+            _ if b.indent > 0 || matches!(b.kind, Kind::Heading(_)) => {
+                Some(l("Muuda tavatekstiks", "Convert to paragraph"))
+            }
+            _ => return,
+        };
+        let x = ui.max_rect().left();
+        let center = pos2(
+            x - 12.,
+            (top + 13.)
+                .min((top + bottom) * 0.5)
+                .max(ui.clip_rect().top() + 12.),
+        );
+        let button = Rect::from_center_size(center, vec2(23., 24.));
+        let area =
+            Rect::from_min_max(pos2(x, top), pos2(ui.max_rect().right(), bottom)).union(button);
+        let id = ui.id().with(("object", i));
+        let open = Popup::is_id_open(ui.ctx(), id);
+        if !open && (bottom < ui.clip_rect().top() || !ui.rect_contains_pointer(area)) {
+            return;
+        }
+        let r = ui.interact(button, id.with("button"), Sense::click());
+        let tip = l("Objekti valikud", "Object options");
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+        if r.hovered() || open {
+            ui.painter().rect_filled(button, 5., t.hover());
+        }
+        Icon::Ellipsis.paint(ui, button, t.muted(), 17.);
+        Popup::menu(&r)
+            .id(id)
+            .frame(ui::popup_frame(t).inner_margin(6))
+            .show(|ui| {
+                ui.set_width(230.);
+                if let Some(label) = edit
+                    && ui::menu_item(ui, t, Some(Icon::Pencil), label, "", false)
+                {
+                    self.state.object_action = Some((i, Edit));
+                }
+                if matches!(b.kind, Kind::Cell { .. }) {
+                    let header =
+                        crate::tables::Selection::at(self.rows, i).is_some_and(|s| s.header);
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::Table2),
+                        l("Päiserida", "Header row"),
+                        "",
+                        header,
+                    ) {
+                        self.state.object_action = Some((i, Header));
+                    }
+                }
+                if matches!(
+                    b.kind,
+                    Kind::Cell { .. } | Kind::Rule | Kind::Image(_) | Kind::Math(_) | Kind::Code(_)
+                ) {
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::Copy),
+                        l("Tee koopia", "Duplicate"),
+                        "",
+                        false,
+                    ) {
+                        self.state.object_action = Some((i, Duplicate));
+                    }
+                    ui::hairline(ui, t);
+                    let label = match b.kind {
+                        Kind::Cell { .. } => l("Kustuta tabel", "Delete table"),
+                        Kind::Image(_) => l("Kustuta pilt", "Delete image"),
+                        Kind::Rule => l("Kustuta eraldusjoon", "Delete divider"),
+                        Kind::Math(_) => l("Kustuta valem", "Delete equation"),
+                        _ => l("Kustuta plokk", "Delete block"),
+                    };
+                    if ui::menu_item(ui, t, Some(Icon::Trash), label, "", false) {
+                        self.state.object_action = Some((i, Delete));
+                    }
+                }
+            });
+        if !open {
+            r.on_hover_text(tip);
+        }
+    }
+
+    fn checkbox_glyphs(&mut self, ui: &mut Ui, i: usize, gal: &Galley, origin: Pos2) {
+        let b = &self.rows[i];
+        if !b.text.contains(['☐', '☒', '☑']) || gal.text() != b.text {
+            return;
+        }
+        let mut byte = 0;
+        for row in &gal.rows {
+            for g in &row.glyphs {
+                if matches!(g.chr, '☐' | '☒' | '☑')
+                    && let Some(s) = b.spans.iter().find(|s| s.shown.contains(&byte))
+                    && !s.mark.code
+                    && !s.mark.math
+                    && s.mark.link.is_none()
+                {
+                    let start = b.location(&self.doc.text, byte, false);
+                    let end = start + g.chr.len_utf8();
+                    if self.doc.text.get(start..end) == Some(&b.text[byte..byte + g.chr.len_utf8()])
+                    {
+                        let rect = g
+                            .logical_rect()
+                            .translate(origin.to_vec2() + row.pos.to_vec2())
+                            .expand(1.);
+                        let r = ui.interact(
+                            rect,
+                            ui.id().with(("check", i, byte)),
+                            if self.readonly {
+                                Sense::hover()
+                            } else {
+                                Sense::click()
+                            },
+                        );
+                        let checked = g.chr != '☐';
+                        let mark = Rect::from_center_size(
+                            rect.center(),
+                            Vec2::splat(rect.width().clamp(12., 17.)),
+                        );
+                        if checked {
+                            ui.painter().rect_filled(mark, 3., color(self.t.accent));
+                            Icon::Check.paint(ui, mark, self.t.on_accent(), mark.width() - 1.);
+                        } else if r.hovered() && !self.readonly {
+                            ui.painter().rect_stroke(
+                                mark,
+                                3.,
+                                Stroke::new(1.3_f32, color(self.t.accent)),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if r.hovered() && !self.readonly {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        r.widget_info(|| {
+                            WidgetInfo::selected(
+                                WidgetType::Checkbox,
+                                !self.readonly,
+                                checked,
+                                &b.text,
+                            )
+                        });
+                        if r.clicked() {
+                            let mut next = self.doc.text.to_string();
+                            next.replace_range(start..end, if checked { "☐" } else { "☒" });
+                            self.change = Some(next);
+                        }
+                    }
+                }
+                byte += g.chr.len_utf8();
+            }
+            byte += usize::from(row.ends_with_newline);
         }
     }
     fn blank(&mut self, ui: &mut Ui) {
@@ -709,23 +990,28 @@ impl Page<'_> {
         if r.changed() {
             self.state.active = Some(0);
             self.state.focus_caret = Some((0, s.chars().count()));
-            self.change = Some(s)
+            // The first visible line can follow numbering or print settings.
+            if let Some((_, end)) = crate::pdf::front_matter(&self.doc.text) {
+                let mut text = self.doc.text.to_string();
+                if end == text.len() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&s);
+                self.change = Some(text);
+            } else {
+                self.change = Some(s);
+            }
         }
     }
     /// Table extent and relative column widths, from the longest cell of each column.
     fn columns(&self, i: usize, n: usize) -> (Range<usize>, Vec<f32>) {
+        let table = self.cell(i).unwrap();
         let mut start = i;
-        while start > 0 && self.cell(start) == Some(false) && self.cell(start - 1).is_some() {
+        while start > 0 && self.cell(start - 1) == Some(table) {
             start -= 1;
         }
-        while start > 0 && self.cell(start - 1) == Some(true) {
-            start -= 1;
-        }
-        let mut end = start;
-        while self.cell(end) == Some(true) {
-            end += 1;
-        }
-        while self.cell(end) == Some(false) {
+        let mut end = i + 1;
+        while self.cell(end) == Some(table) {
             end += 1;
         }
         let mut longest = vec![0usize; n.max(1)];
@@ -762,8 +1048,9 @@ impl Page<'_> {
     }
     fn table_row(&mut self, ui: &mut Ui, i: usize, end: usize, weights: &[f32]) {
         let t = self.t;
-        let header = self.cell(i) == Some(true);
-        let last = self.cell(end) != Some(false);
+        let header = matches!(self.rows[i].kind, Kind::Cell { header: true, .. });
+        let first = i == 0 || self.cell(i - 1) != self.cell(i);
+        let last = self.cell(end) != self.cell(i);
         let width = ui.available_width();
         let total: f32 = (i..end)
             .map(|ix| weights.get(ix - i).copied().unwrap_or(9.))
@@ -797,7 +1084,7 @@ impl Page<'_> {
         let edge = Stroke::new(1.0_f32, color(t.line));
         let mut shapes = vec![slice(
             rect,
-            header,
+            first,
             last,
             9.,
             if header {
@@ -901,6 +1188,21 @@ impl Page<'_> {
     fn item(&mut self, ui: &mut Ui, i: usize) {
         let b = &self.rows[i];
         let t = self.t;
+        if !b.number.is_empty() {
+            let number = job(ui.ctx(), b, t, &b.number);
+            let gal = ui.fonts_mut(|f| f.layout_job(number));
+            let width = ui.available_width();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = t.size * 0.45;
+                let (rect, _) = ui.allocate_exact_size(gal.size(), Sense::hover());
+                ui.painter().galley(rect.min, gal, color(t.ink));
+                ui.vertical(|ui| {
+                    ui.set_width((width - rect.width() - t.size * 0.45).max(40.));
+                    self.content(ui, i);
+                });
+            });
+            return;
+        }
         let marker = !b.prefix.is_empty() || b.task.is_some();
         let level = if matches!(b.kind, Kind::Cell { .. }) {
             0
@@ -1051,6 +1353,68 @@ impl Page<'_> {
             }
             Kind::Code(lang) => self.code(ui, i, lang),
             _ => self.text(ui, i),
+        }
+    }
+    fn picture(&mut self, ui: &mut Ui, i: usize, p: crate::pictures::Placement, flow: bool) {
+        use crate::pdf::FieldAlign;
+        let Kind::Image(path) = &self.rows[i].kind else {
+            return;
+        };
+        let texture = self
+            .image_media(path)
+            .and_then(|m| self.media.texture(ui, m, self.t))
+            .and_then(Result::ok);
+        let Some((id, size)) = texture else {
+            self.item(ui, i);
+            if flow {
+                self.text(ui, i + 1);
+            }
+            return;
+        };
+        let width = ui.available_width();
+        let w = if p.width == 0 {
+            size.x.min(width)
+        } else {
+            width * f32::from(p.width) / 100.
+        };
+        let size = size * (w / size.x);
+        let start = ui.cursor().min;
+        let dx = match p.side {
+            FieldAlign::Left => 0.,
+            FieldAlign::Center => (width - w) * 0.5,
+            FieldAlign::Right => width - w,
+        };
+        let rect = Rect::from_min_size(start + vec2(dx, 0.), size);
+        if flow && width - w >= 120. {
+            self.text_flow(
+                ui,
+                i + 1,
+                Some(Wrap {
+                    left: p.side == FieldAlign::Left,
+                    size: size + vec2(16., 6.),
+                }),
+            );
+            ui.add_space((rect.bottom() - ui.cursor().top()).max(0.));
+        } else {
+            ui.add_space(size.y);
+            if flow {
+                ui.add_space(self.t.spacing);
+                self.text(ui, i + 1);
+            }
+        }
+        ui.painter().image(
+            id,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
+        if !self.readonly {
+            let r = ui
+                .interact(rect, ui.id().with(("picture", i)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if r.clicked() {
+                self.state.object_action = Some((i, ObjectAction::Edit));
+            }
         }
     }
     fn image_media(&self, path: &str) -> Option<Media> {
@@ -1235,6 +1599,9 @@ impl Page<'_> {
     }
 
     fn text(&mut self, ui: &mut Ui, i: usize) {
+        self.text_flow(ui, i, None);
+    }
+    fn text_flow(&mut self, ui: &mut Ui, i: usize, wrap: Option<Wrap>) {
         let b = &self.rows[i];
         let t = self.t;
         let id = ui.make_persistent_id(("text", i));
@@ -1260,16 +1627,21 @@ impl Page<'_> {
                 && target == i
             {
                 cursor(ui.ctx(), id, n, n);
-                self.state.focus_caret = None
+                // A toolbar click can surrender focus to the button later in
+                // this frame. Finish the handoff on the next frame as well.
+                if ui.input(|input| input.pointer.any_click()) {
+                    ui.ctx().request_repaint();
+                } else {
+                    self.state.focus_caret = None;
+                }
             }
             let mut lay = |ui: &Ui, buffer: &dyn TextBuffer, w: f32| {
-                let mut j = job(ui.ctx(), b, t, buffer.as_str());
-                j.wrap.max_width = w;
-                ui.fonts_mut(|f| f.layout_job(j))
+                layout_paragraph(ui, job(ui.ctx(), b, t, buffer.as_str()), w, wrap)
             };
             let out = document_edit(
                 ui,
                 TextEdit::multiline(&mut text)
+                    .lock_focus(b.indent > 0)
                     .id(id)
                     .frame(Frame::NONE)
                     .margin(Vec2::ZERO)
@@ -1278,8 +1650,12 @@ impl Page<'_> {
                     .horizontal_align(align)
                     .layouter(&mut lay),
             );
+            self.state.focus_in_view(ui, &out);
             self.state.track_selection(&out.response);
             decorate(ui.painter(), &out.galley, out.galley_pos);
+            if !out.response.changed() {
+                self.checkbox_glyphs(ui, i, &out.galley, out.galley_pos);
+            }
             if out.response.changed() {
                 self.change = Some(b.edit(&self.doc.text, &text));
             }
@@ -1294,16 +1670,7 @@ impl Page<'_> {
                 self.state.first_line = row == 0;
                 self.state.last_line = row + 1 >= out.galley.rows.len();
                 self.state.at_start = c.is_empty() && c.primary.index == 0;
-                let [a, z] = c.sorted_cursors();
-                let a = byte_at(&b.text, a.index);
-                let z = byte_at(&b.text, z.index);
-                let start = b.location(&self.doc.text, a, false);
-                self.state.caret = start;
-                self.state.selection = if a < z {
-                    Some(start..b.location(&self.doc.text, z, true))
-                } else {
-                    None
-                };
+                self.state.set_cursor(b, &self.doc.text, c);
             }
             return;
         }
@@ -1382,8 +1749,7 @@ impl Page<'_> {
                 },
             )
         };
-        j.wrap.max_width = space;
-        let gal = ui.fonts_mut(|f| f.layout_job(j));
+        let gal = layout_paragraph(ui, j, space, wrap);
         let shift = match align {
             Align::Center => (space - gal.size().x) * 0.5,
             Align::Max => space - gal.size().x,
@@ -1408,6 +1774,7 @@ impl Page<'_> {
             (origin, r)
         };
         decorate(ui.painter(), &gal, origin);
+        self.checkbox_glyphs(ui, i, &gal, origin);
         if self.readonly && b.spans.iter().any(|s| s.mark.image.is_some()) {
             r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &b.text));
         }
@@ -1618,6 +1985,69 @@ mod tests {
         assert!(up < continued);
         let (released, _) = frame(vec![button(top, false)]);
         assert_eq!(frame(vec![]).0, released);
+    }
+
+    #[test]
+    fn entering_edit_mode_keeps_the_viewport_and_focuses_a_visible_line() {
+        let ctx = Context::default();
+        ui::fonts(&ctx);
+        let theme = Theme::all().remove(1);
+        let mut media = MediaCache::new(ctx.clone());
+        let mut syntax = Highlighter::default();
+        for body in [
+            "Paragraph in a document.\n\n".repeat(140),
+            "A very long paragraph. ".repeat(500),
+        ] {
+            let doc = Document::new("test".into(), body);
+            let rows = crate::markdown::parse(&doc.text);
+            let mut state = Reading::default();
+            let mut offset = 0.;
+            for frame in 0..10 {
+                if frame == 4 {
+                    state.switch_mode(false);
+                }
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(440., 360.))),
+                    ..Default::default()
+                };
+                let _ = ctx.run_ui(input, |ui| {
+                    if frame >= 4 {
+                        ui.add_space(44.);
+                    }
+                    let mut area = ScrollArea::vertical().id_salt("doc");
+                    if frame == 1 {
+                        area = area.vertical_scroll_offset(1250.);
+                    }
+                    offset = area
+                        .show(ui, |ui| {
+                            ui.set_width(400.);
+                            Page {
+                                rows: &rows,
+                                doc: &doc,
+                                t: &theme,
+                                media: &mut media,
+                                syntax: &mut syntax,
+                                state: &mut state,
+                                readonly: frame < 4,
+                                specimen: false,
+                                et: false,
+                                change: None,
+                                expression: None,
+                            }
+                            .render(ui);
+                        })
+                        .state
+                        .offset
+                        .y;
+                });
+            }
+            assert!((offset - 1250.).abs() < 1., "offset {offset}");
+            assert!(
+                state.active.is_some() && state.caret > 0,
+                "caret {}",
+                state.caret
+            );
+        }
     }
 
     #[test]

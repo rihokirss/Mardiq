@@ -9,6 +9,7 @@ pub enum Kind {
     Heading(u8),
     Code(String),
     Cell {
+        table: Range<usize>,
         header: bool,
         last: bool,
         align: Alignment,
@@ -53,6 +54,7 @@ pub struct Block {
     pub closing_end: Option<usize>,
     pub indent: usize,
     pub prefix: String,
+    pub number: String,
     pub quote: Option<Quote>,
     /// Blocks of one outermost quotation share a non-zero group and render as one panel.
     pub group: u32,
@@ -156,6 +158,10 @@ impl Block {
     }
 }
 pub fn parse(source: &str) -> Vec<Block> {
+    parse_blocks(source, false)
+}
+
+pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
     let opts = Options::ENABLE_GFM
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
@@ -169,6 +175,7 @@ pub fn parse(source: &str) -> Vec<Block> {
     let mut quotes: Vec<Quote> = vec![];
     let mut group = 0u32;
     let mut marks = vec![Mark::default()];
+    let mut table = 0..0;
     let mut header = false;
     let mut aligns: Vec<Alignment> = vec![];
     let mut column = 0;
@@ -177,8 +184,25 @@ pub fn parse(source: &str) -> Vec<Block> {
             rows.push(row)
         }
     }
-    let mut events = Parser::new_ext(source, opts).into_offset_iter();
+    // Keep source byte offsets intact when print metadata is hidden.
+    let start = crate::pdf::front_matter(source).map_or(0, |(_, end)| end);
+    let mut toc_end = None;
+    let mut first_break = None;
+    let mut events = Parser::new_ext(&source[start..], opts)
+        .into_offset_iter()
+        .map(|(ev, r)| (ev, r.start + start..r.end + start));
     while let Some((ev, r)) = events.next() {
+        if let Event::Html(html) = &ev {
+            match html.trim() {
+                "<!-- toc -->" => {
+                    toc_end.get_or_insert(r.end);
+                }
+                "<!-- pagebreak -->" => {
+                    first_break.get_or_insert(r.end);
+                }
+                _ => {}
+            }
+        }
         let make = |kind, pre: String| Block {
             kind,
             range: r.clone(),
@@ -206,6 +230,7 @@ pub fn parse(source: &str) -> Vec<Block> {
                     Event::Start(Tag::TableCell) => {
                         column += 1;
                         Kind::Cell {
+                            table: table.clone(),
                             header,
                             last: false,
                             align: aligns.get(column - 1).copied().unwrap_or(Alignment::None),
@@ -225,10 +250,11 @@ pub fn parse(source: &str) -> Vec<Block> {
             ) => flush(&mut active, &mut rows),
             Event::Start(Tag::Table(a)) => {
                 flush(&mut active, &mut rows);
+                table = r;
                 aligns = a;
             }
             Event::Start(Tag::TableHead) => {
-                header = true;
+                header = crate::tables::marker(source, table.start).is_none();
                 column = 0;
             }
             Event::Start(Tag::TableRow) => column = 0,
@@ -353,6 +379,14 @@ pub fn parse(source: &str) -> Vec<Block> {
                 let b = active.get_or_insert_with(|| make(Kind::Body, std::mem::take(&mut prefix)));
                 b.task = Some((r, on));
             }
+            Event::Html(ref html)
+                if html.trim().is_empty() && active.as_ref().is_some_and(|b| b.text.is_empty()) => {
+            }
+            Event::Html(ref html) | Event::InlineHtml(ref html)
+                if crate::pictures::Placement::parse(html).is_some() => {}
+            Event::Html(ref html) if html.trim() == crate::tables::NO_HEADER => {}
+            Event::Html(ref html)
+                if !printing && matches!(html.trim(), "<!-- pagebreak -->" | "<!-- toc -->") => {}
             Event::Text(_)
             | Event::Code(_)
             | Event::Html(_)
@@ -393,6 +427,19 @@ pub fn parse(source: &str) -> Vec<Block> {
     // Markdown omits spaces at the end of a block. Keep them addressable so
     // the next keystroke lands after them, even after a full reparse.
     for b in &mut rows {
+        if let Some((task, _)) = &b.task
+            && b.spans.is_empty()
+        {
+            let tail = &source[task.end..];
+            let at = task.end + tail.len() - tail.trim_start_matches([' ', '\t']).len();
+            b.range.end = b.range.end.max(at);
+            b.push("", at..at, Mark::default());
+        }
+        if matches!(b.kind, Kind::Heading(_)) && b.spans.is_empty() {
+            // An empty ATX heading still owns its marker. Type after it.
+            let at = b.range.start + source[b.range.clone()].trim_end_matches(['\r', '\n']).len();
+            b.push("", at..at, Mark::default());
+        }
         if matches!(b.kind, Kind::Body | Kind::Heading(_))
             && let Some(last) = b.spans.last()
         {
@@ -410,10 +457,55 @@ pub fn parse(source: &str) -> Vec<Block> {
         !b.text.is_empty()
             || matches!(
                 b.kind,
-                Kind::Rule | Kind::Cell { .. } | Kind::Code(_) | Kind::Image(_)
+                Kind::Rule | Kind::Cell { .. } | Kind::Code(_) | Kind::Image(_) | Kind::Heading(_)
             )
             || b.task.is_some()
     });
+    // One paragraph break is two line endings. CommonMark collapses
+    // consecutive breaks, but each empty paragraph needs its own caret.
+    let mut blanks = Vec::new();
+    let mut at = start;
+    let mut pending = false;
+    for line in source[start..].split_inclusive('\n') {
+        let empty = matches!(line, "\n" | "\r\n");
+        if at == start && empty && source[start + line.len()..].starts_with(['\r', '\n']) {
+            blanks.push(at);
+        }
+        at += line.len();
+        if pending && empty {
+            if at == source.len() || source[at..].starts_with(['\r', '\n']) {
+                blanks.push(at);
+            }
+            pending = false;
+        } else {
+            pending = true;
+        }
+    }
+    if !blanks.is_empty() {
+        let mut blocks = rows.into_iter().peekable();
+        rows = Vec::with_capacity(blocks.len() + blanks.len());
+        for at in blanks {
+            while blocks.peek().is_some_and(|b| b.range.start <= at) {
+                rows.push(blocks.next().unwrap());
+            }
+            // In particular, never turn whitespace in fenced code into paragraphs.
+            if rows.last().is_none_or(|b| b.range.end <= at) {
+                rows.push(Block {
+                    range: at..at,
+                    ..Block::default()
+                });
+            }
+        }
+        rows.extend(blocks);
+    }
+    let cover = crate::pdf::front_matter(source).is_some_and(|(yaml, _)| {
+        yaml.lines().any(|line| {
+            line.strip_prefix("pdf-cover:")
+                .is_some_and(|v| v.trim() == "true")
+        })
+    });
+    let from = toc_end.or(first_break.filter(|_| cover)).unwrap_or(0);
+    crate::numbering::apply(&mut rows, source, from);
     rows
 }
 
@@ -506,6 +598,9 @@ pub fn update_literal(rows: &mut [Block], ix: usize, old: &str, next: &str) -> b
     };
     for b in &mut rows[ix + 1..] {
         shift(&mut b.range);
+        if let Kind::Cell { table, .. } = &mut b.kind {
+            shift(table);
+        }
         if let Some(end) = &mut b.closing_end {
             *end = end.saturating_add_signed(delta);
         }
@@ -521,6 +616,47 @@ pub fn update_literal(rows: &mut [Block], ix: usize, old: &str, next: &str) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn consecutive_paragraphs_survive_typing_and_reparse() {
+        for nl in ["\n", "\r\n"] {
+            let text = format!("Üks{}", nl.repeat(4));
+            let rows = parse(&text);
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[1].range.start, "Üks".len() + nl.len() * 2);
+            let next = rows[2].edit(&text, "Kaks");
+            assert_eq!(
+                parse(&next)
+                    .iter()
+                    .map(|b| b.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["Üks", "", "Kaks"]
+            );
+            assert_eq!(parse(&format!("{}Kaks", nl.repeat(2))).len(), 2);
+            assert_eq!(parse(&format!("Üks{}Kaks", nl.repeat(2))).len(), 2);
+        }
+        assert_eq!(parse("```\na\n\n\n\nb\n```").len(), 1);
+    }
+    #[test]
+    fn task_marker_stays_before_new_text() {
+        let source = "- [ ] ";
+        let b = &parse(source)[0];
+        assert!(b.task.is_some());
+        assert_eq!(b.edit(source, "Uus"), "- [ ] Uus");
+    }
+    #[test]
+    fn empty_heading_is_editable_after_its_marker() {
+        for n in 1..=6 {
+            let marker = "#".repeat(n);
+            let text = format!("{marker} Üks\r\n\r\n{marker} \r\n\r\nLõpp");
+            let rows = parse(&text);
+            assert_eq!(rows[1].kind, Kind::Heading(n as u8));
+            let next = rows[1].edit(&text, "Kaks");
+            assert_eq!(
+                next,
+                format!("{marker} Üks\r\n\r\n{marker} Kaks\r\n\r\nLõpp")
+            );
+        }
+    }
     #[test]
     fn typing_after_trailing_spaces_keeps_word_boundaries() {
         for line in [
@@ -588,14 +724,15 @@ mod structure_tests {
             md.replace("after", "later")
         );
         let last = &blocks[3];
-        assert_eq!(
+        assert!(matches!(
             last.kind,
             Kind::Cell {
                 header: false,
                 last: true,
-                align: Alignment::Right
+                align: Alignment::Right,
+                ..
             }
-        );
+        ));
         let paths: Vec<_> = last
             .spans
             .iter()
@@ -617,22 +754,24 @@ mod structure_tests {
         assert_ne!(find("three").group, find("one").group);
         assert_eq!(find("four[n]").group, 0);
         assert!(find("four[n]").spans.last().unwrap().mark.note);
-        assert_eq!(
+        assert!(matches!(
             find("d").kind,
             Kind::Cell {
                 header: false,
                 last: true,
-                align: Alignment::Right
+                align: Alignment::Right,
+                ..
             }
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             find("a").kind,
             Kind::Cell {
                 header: true,
                 last: false,
-                align: Alignment::Center
+                align: Alignment::Center,
+                ..
             }
-        );
+        ));
         assert_eq!(find("five").prefix, "[n]");
     }
 }
