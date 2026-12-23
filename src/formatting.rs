@@ -288,6 +288,32 @@ pub fn indent_item(source: &str, caret: usize, outdent: bool) -> Option<(String,
     Some((result, caret - old + new))
 }
 
+/// Insert at a block boundary. Reuse existing separators, never rewrite the
+/// neighbouring object's directive or the document's YAML header.
+pub fn insert_at(text: &str, at: usize, block: &str) -> (String, usize) {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let gap = nl.repeat(2);
+    let mut out = text[..at].to_owned();
+    let header = crate::pdf::front_matter(text).map_or(0, |(_, n)| n);
+    if at > header && !out.ends_with(&gap) {
+        if !out.ends_with(nl) {
+            out.push_str(nl);
+        }
+        out.push_str(nl);
+    }
+    let start = out.len();
+    out.push_str(&block.replace("\r\n", "\n").replace('\n', nl));
+    let tail = &text[at..];
+    if !tail.is_empty() && !tail.starts_with(&gap) {
+        out.push_str(nl);
+        if !tail.starts_with(nl) {
+            out.push_str(nl);
+        }
+    }
+    out.push_str(tail);
+    (out, start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -28,13 +28,15 @@ One bar holds the document name, the Document/Source switch, Save, reading view,
 
 Use the **−** and **+** buttons in the status bar or hold Ctrl while scrolling to zoom. Click the percentage to reset to 100%. Mardiq remembers your zoom level. The appearance switch offers System, Light and Dark. Each mode remembers its own reading style. The window title bar, menus, dialogs, code colours, diagrams and the document follow the active palette.
 
-The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, strikethrough, inline code, links, lists, quotations, tables, images, footnotes, callouts, equations and Mermaid diagrams. Click a formula or diagram to edit its source beside the preview. In Reading styles, duplicate a preset to customize it, or import/export a versioned theme file.
+The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, strikethrough, inline code, links, lists, quotations, tables, images, footnotes, callouts, equations and Mermaid diagrams. Double-click a formula or diagram to open its editor. In Reading styles, duplicate a preset to customize it, or import/export a versioned theme file.
 
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+O / Ctrl+N | Open / new document |
 | Ctrl+S / Ctrl+Shift+S | Save / save a copy |
 | Ctrl+P | Export PDF |
+| Ctrl+Enter | Insert a page break |
+| Shift+arrows in a table | Extend the cell selection |
 | Tab / Shift+Tab | Indent / outdent a list item |
 | Ctrl+V | Paste text or a clipboard image |
 | Ctrl+Shift+M | Switch between document and source |
@@ -51,12 +53,24 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 
 ## Editing objects
 
-- In edit mode, move the pointer to the left margin and open **…** for actions specific to that block. Click **Block quote** again to return quoted text to a paragraph.
+Try the [sample document in Estonian](docs/proovileht.md) with adjacent tables, a live table of contents and a flowchart.
+
+- Select a block for its floating toolbar. Right-click or choose **…** to copy Markdown, duplicate the block, insert adjacent paragraphs or remove it. Click the line between blocks to type there, or use its **+** to insert another block. Click **Block quote** again to return quoted text to a paragraph.
 - Press **Enter** in a numbered list to continue with the next number, even while the new item is empty.
 - Choose **List → Task list** for Markdown tasks (`- [ ]` and `- [x]`). Choose **Insert → Checkbox** for a single `☐` inside text or a table cell. Click a box in edit mode to toggle it. Other viewers may display inline boxes as plain characters.
-- Hover over a table row and click **+** on the right to insert a row below, or **−** to remove the highlighted row. The only remaining row is protected. Click a cell to open the full toolbar for rows, columns, **Header row** and table deletion. Use Ctrl+Z to undo. A headerless table keeps its first data row and the Markdown separator. Mardiq adds `<!-- table-no-header -->` immediately above it. Other viewers may style the first row as a header.
+- Hover over a table row and click **+** on the right to insert a row below, or **−** to remove the highlighted row. The only remaining row is protected. Click a cell for row and column tools. Open **…** for **Header row** and table deletion. Drag across cells or Shift-click to select a rectangle. Ctrl+C copies tab-separated data in either mode. Ctrl+X cuts and Delete clears the contents. Pasting spreadsheet data with Ctrl+V grows the table as needed. Use Ctrl+Z to undo. A headerless table keeps its first data row and the Markdown separator. Mardiq adds `<!-- table-no-header -->` immediately above it. Other viewers may style the first row as a header.
 - Pasting a bitmap saves a PNG in the document's `images` folder. Save new documents first and keep the folder with the Markdown file. Undo removes the link and leaves the image on disk.
 - Click a standalone image to select it. Drag the blue corner handle to resize it proportionally. Press **Delete** to remove the selected image from the document or **Esc** to deselect it. Double-click the image for alignment, wrapping and exact width. A left or right image can wrap the next ordinary paragraph in the editor and exported PDF. The layout is stored in a comment such as `<!-- image: left 38 wrap -->` above the image, where 38 is the width in percent.
+
+## Contents, page breaks and diagrams
+
+**Insert → Contents** creates a collapsible list of the following level 1–3 headings. Click a heading to jump there. **Insert → Page break** or Ctrl+Enter splits a paragraph or adds a break after a whole table. The corresponding source lines are `<!-- toc -->` and `<!-- pagebreak -->`.
+
+Choose **Insert → Diagram** or double-click a Mermaid flowchart. Drag shapes into place and drag the blue dot from one shape to another to connect them. Click a shape or connector to open a floating toolbar beside it. Edit labels, switch shapes or adjust a line’s arrowheads, direction, colour, thickness and dash style. Choose a straight, curved or right-angle path.
+
+The canvas supports basic Mermaid flowcharts. More complex diagrams open in source and preview. Mardiq stores shape positions and connector paths in Mermaid comments to preserve the layout in the editor and PDF. Other viewers can lay out the graph automatically.
+
+![Editing the sample approval flowchart with the floating connector toolbar](docs/screenshots/diagram-editor.png)
 
 ## Heading numbering
 

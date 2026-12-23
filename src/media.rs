@@ -162,6 +162,9 @@ pub fn encoded(media: &Media, theme: &Theme) -> Result<(Vec<u8>, bool)> {
             (svg.into_bytes(), true)
         }
         Media::Diagram(s) => {
+            if let Some(svg) = crate::diagram::svg(s, theme) {
+                return Ok((svg, true));
+            }
             let mut opts = mermaid_rs_renderer::RenderOptions::default();
             let t = &mut opts.theme;
             let look = theme;

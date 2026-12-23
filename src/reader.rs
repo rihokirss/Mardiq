@@ -1,3 +1,5 @@
+#[path = "interaction.rs"]
+mod interaction;
 use crate::{
     document::{Document, Origin},
     icons::Icon,
@@ -13,6 +15,7 @@ use eframe::egui::{
     text_selection::LabelSelectionState,
     *,
 };
+pub use interaction::{Insert, Tools, boundary, extent, solid};
 use std::{f32::consts::PI, ops::Range, sync::Arc};
 
 // Two 26-point targets, separated from the table and the scroll bar.
@@ -373,9 +376,23 @@ pub enum ObjectAction {
     Delete,
     Duplicate,
     Table(crate::tables::Action),
+    Insert(usize, Insert),
+    Navigate(usize),
+    Copy(bool),
+    Clear,
+    Cut,
+    Paste,
+    Align(crate::pdf::FieldAlign),
+    Wrap,
+    Prefix(&'static str),
+    Indent(bool),
+    QuoteType(&'static str),
+    SelectTable,
+    ToggleToc,
 }
 #[derive(Default)]
 pub struct Reading {
+    pub tools: Tools,
     pub active: Option<usize>,
     pub selection: Option<Range<usize>>,
     pub caret: usize,
@@ -405,6 +422,7 @@ impl Reading {
             .then(|| start..b.location(source, byte_at(&b.text, z.index), true));
     }
     pub fn switch_mode(&mut self, reading: bool) {
+        self.tools.reset();
         self.active = None;
         self.selection = None;
         self.jump = None;
@@ -439,8 +457,10 @@ impl Reading {
     }
 
     pub fn selecting(&self, ctx: &Context) -> bool {
-        self.selection_drag
-            .is_some_and(|id| ctx.is_being_dragged(id))
+        (self.tools.drag.is_some() && self.tools.cells.is_some()
+            || self
+                .selection_drag
+                .is_some_and(|id| ctx.is_being_dragged(id)))
             && ctx.input(|i| i.pointer.primary_down())
     }
 
@@ -668,6 +688,7 @@ impl Page<'_> {
     pub fn render(&mut self, ui: &mut Ui) {
         let t = self.t;
         ui.spacing_mut().item_spacing.y = 0.;
+        self.begin_tools();
         if self.rows.is_empty() {
             self.blank(ui);
             return;
@@ -764,7 +785,13 @@ impl Page<'_> {
                 self.state.jump = (left > 1).then(|| (jump.unwrap().0, how, left - 1));
                 ui.ctx().request_repaint();
             }
+            if i == 0 {
+                self.gap_line(ui, i, y - 14., 22.);
+            } else if gap > 0. {
+                self.gap_line(ui, i, y + gap * 0.5, gap);
+            }
             ui.add_space(gap);
+            let block_top = ui.cursor().min;
             if self.cell(i).is_some() {
                 if weights.as_ref().is_none_or(|(r, _)| !r.contains(&i)) {
                     weights = Some(self.columns(i, end - i));
@@ -777,8 +804,19 @@ impl Page<'_> {
             } else {
                 self.item(ui, i);
             }
-            if !self.readonly {
-                self.object_menu(ui, i, y + gap, ui.cursor().top());
+            let b = &self.rows[i];
+            if !matches!(b.kind, Kind::Cell { .. } | Kind::Image(_))
+                && (solid(b)
+                    || matches!(b.kind, Kind::Heading(_))
+                    || b.indent > 0
+                    || b.quote.is_some())
+            {
+                let mut rect =
+                    Rect::from_min_max(block_top, pos2(ui.max_rect().right(), ui.cursor().top()));
+                if matches!(b.kind, Kind::Rule) {
+                    rect = rect.expand2(vec2(0., 6.));
+                }
+                self.hit(i, rect);
             }
             self.state.heights[i] = (ui.cursor().top() - y).max(1.);
             i = end;
@@ -786,101 +824,8 @@ impl Page<'_> {
         if skipped > 0. {
             ui.add_space(skipped);
         }
-    }
-    fn object_menu(&mut self, ui: &mut Ui, i: usize, top: f32, bottom: f32) {
-        use ObjectAction::*;
-        let b = &self.rows[i];
-        let t = self.t;
-        let l = |e, a| if self.et { e } else { a };
-        let edit = match &b.kind {
-            Kind::Image(_) => Some(l("Pildi sätted…", "Image settings…")),
-            Kind::Code(lang) if lang == "mermaid" => Some(l("Muuda diagrammi…", "Edit diagram…")),
-            Kind::Code(_) => Some(l("Muuda koodi…", "Edit code…")),
-            Kind::Math(_) => Some(l("Muuda valemit…", "Edit equation…")),
-            Kind::Cell { .. } => Some(l("Tabeli tööriistad", "Table tools")),
-            Kind::Rule => None,
-            _ if b.quote.is_some() => Some(l("Eemalda tsitaat", "Remove block quote")),
-            _ if b.indent > 0 || matches!(b.kind, Kind::Heading(_)) => {
-                Some(l("Muuda tavatekstiks", "Convert to paragraph"))
-            }
-            _ => return,
-        };
-        let x = ui.max_rect().left();
-        let center = pos2(
-            x - 12.,
-            (top + 13.)
-                .min((top + bottom) * 0.5)
-                .max(ui.clip_rect().top() + 12.),
-        );
-        let button = Rect::from_center_size(center, vec2(23., 24.));
-        let area =
-            Rect::from_min_max(pos2(x, top), pos2(ui.max_rect().right(), bottom)).union(button);
-        let id = ui.id().with(("object", i));
-        let open = Popup::is_id_open(ui.ctx(), id);
-        if !open && (bottom < ui.clip_rect().top() || !ui.rect_contains_pointer(area)) {
-            return;
-        }
-        let r = ui.interact(button, id.with("button"), Sense::click());
-        let tip = l("Objekti valikud", "Object options");
-        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
-        if r.hovered() || open {
-            ui.painter().rect_filled(button, 5., t.hover());
-        }
-        Icon::Ellipsis.paint(ui, button, t.muted(), 17.);
-        Popup::menu(&r)
-            .id(id)
-            .frame(ui::popup_frame(t).inner_margin(6))
-            .show(|ui| {
-                ui.set_width(230.);
-                if let Some(label) = edit
-                    && ui::menu_item(ui, t, Some(Icon::Pencil), label, "", false)
-                {
-                    self.state.object_action = Some((i, Edit));
-                }
-                if matches!(b.kind, Kind::Cell { .. }) {
-                    let header =
-                        crate::tables::Selection::at(self.rows, i).is_some_and(|s| s.header);
-                    if ui::menu_item(
-                        ui,
-                        t,
-                        Some(Icon::Table2),
-                        l("Päiserida", "Header row"),
-                        "",
-                        header,
-                    ) {
-                        self.state.object_action = Some((i, Table(crate::tables::Action::Header)));
-                    }
-                }
-                if matches!(
-                    b.kind,
-                    Kind::Cell { .. } | Kind::Rule | Kind::Image(_) | Kind::Math(_) | Kind::Code(_)
-                ) {
-                    if ui::menu_item(
-                        ui,
-                        t,
-                        Some(Icon::Copy),
-                        l("Tee koopia", "Duplicate"),
-                        "",
-                        false,
-                    ) {
-                        self.state.object_action = Some((i, Duplicate));
-                    }
-                    ui::hairline(ui, t);
-                    let label = match b.kind {
-                        Kind::Cell { .. } => l("Kustuta tabel", "Delete table"),
-                        Kind::Image(_) => l("Kustuta pilt", "Delete image"),
-                        Kind::Rule => l("Kustuta eraldusjoon", "Delete divider"),
-                        Kind::Math(_) => l("Kustuta valem", "Delete equation"),
-                        _ => l("Kustuta plokk", "Delete block"),
-                    };
-                    if ui::menu_item(ui, t, Some(Icon::Trash), label, "", false) {
-                        self.state.object_action = Some((i, Delete));
-                    }
-                }
-            });
-        if !open {
-            r.on_hover_text(tip);
-        }
+        self.gap_line(ui, self.rows.len(), ui.cursor().top() + 15., 22.);
+        self.finish_tools(ui);
     }
 
     fn checkbox_glyphs(&mut self, ui: &mut Ui, i: usize, gal: &Galley, origin: Pos2) {
@@ -1069,10 +1014,12 @@ impl Page<'_> {
         let sag = (t.size * (t.leading - 1.25) * 0.5).clamp(0., 5.) as i8;
         let slot = ui.painter().add(Shape::Noop);
         let origin = ui.cursor().min;
+        let mut edges = vec![origin.x];
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.;
             for ix in i..end {
                 let w = (width * weights.get(ix - i).copied().unwrap_or(9.) / total).floor();
+                edges.push(edges.last().unwrap() + w);
                 let padding = (w * 0.2).min(13.) as i8;
                 ui.allocate_ui_with_layout(vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(w);
@@ -1113,7 +1060,9 @@ impl Page<'_> {
                 Stroke::new(1.0_f32, mix(t.paper, t.line, if header { 1. } else { 0.6 })),
             ));
         }
-        if !self.readonly {
+        *edges.last_mut().unwrap() = rect.right();
+        self.cell_tools(ui, i, rect, &edges, &mut shapes);
+        if !self.readonly && self.state.tools.cells.is_none() {
             self.row_tools(ui, i, rect, first && last, &mut shapes);
         }
         ui.painter().set(slot, Shape::Vec(shapes));
@@ -1403,6 +1352,34 @@ impl Page<'_> {
         let b = &self.rows[i];
         let t = self.t;
         match &b.kind {
+            Kind::Toc => self.toc(ui, i),
+            Kind::PageBreak => {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+                let text = if self.et {
+                    "Leheküljepiir"
+                } else {
+                    "Page break"
+                };
+                let label = ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    ui::semi(12.),
+                    t.muted(),
+                );
+                for (a, z) in [
+                    (rect.left(), label.left() - 12.),
+                    (label.right() + 12., rect.right()),
+                ] {
+                    ui.painter().extend(Shape::dashed_line(
+                        &[pos2(a, rect.center().y), pos2(z, rect.center().y)],
+                        Stroke::new(1.0_f32, t.faint()),
+                        4.,
+                        4.,
+                    ));
+                }
+            }
             Kind::Rule => {
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
@@ -1426,7 +1403,7 @@ impl Page<'_> {
                             .display(ui, Media::Formula(b.text.clone(), *display), t, &b.text)
                     })
                     .inner;
-                if !self.readonly && r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if !self.readonly && r.on_hover_cursor(CursorIcon::PointingHand).double_clicked() {
                     self.expression = Some(b.clone())
                 }
             }
@@ -1444,7 +1421,12 @@ impl Page<'_> {
             .and_then(|m| self.media.texture(ui, m, self.t))
             .and_then(Result::ok);
         let Some((id, size)) = texture else {
+            let start = ui.cursor().min;
             self.item(ui, i);
+            self.hit(
+                i,
+                Rect::from_min_max(start, pos2(ui.max_rect().right(), ui.cursor().top())),
+            );
             if flow {
                 self.text(ui, i + 1);
             }
@@ -1475,6 +1457,7 @@ impl Page<'_> {
             FieldAlign::Right => width - w,
         };
         let rect = Rect::from_min_size(start + vec2(dx, 0.), size);
+        self.hit(i, rect);
         if flow && width - w >= 120. {
             self.text_flow(
                 ui,
@@ -1502,6 +1485,9 @@ impl Page<'_> {
             let r = ui
                 .interact(rect, ui.id().with(("picture", i, path)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
+            if resizing {
+                self.state.tools.show = false;
+            }
             if r.clicked() || resizing {
                 r.request_focus();
                 self.state.active = Some(i);
@@ -1513,7 +1499,8 @@ impl Page<'_> {
             if r.double_clicked() {
                 self.state.object_action = Some((i, ObjectAction::Edit));
             }
-            let selected = r.has_focus() && self.state.active == Some(i);
+            let selected =
+                self.state.tools.target == Some(i) || r.has_focus() && self.state.active == Some(i);
             let accent = color(self.t.accent);
             if selected || resizing {
                 ui.painter().rect_stroke(
@@ -1653,7 +1640,8 @@ impl Page<'_> {
                                 .display(ui, Media::Diagram(b.text.clone()), t, &b.text)
                         })
                         .inner;
-                    edit = !self.readonly && r.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                    edit = !self.readonly
+                        && r.on_hover_cursor(CursorIcon::PointingHand).double_clicked();
                 } else {
                     let code = b.text.trim_end_matches(['\n', '\r']);
                     let mut layout = self.syntax.job(code, lang, t, (t.size * 0.85).round());
@@ -1667,7 +1655,13 @@ impl Page<'_> {
                     edit = !self.readonly && r.double_clicked();
                 }
             });
-        // Tools float over the corner so short blocks stay one line tall.
+        if !self.readonly {
+            if edit {
+                self.state.object_action = Some((i, ObjectAction::Edit));
+            }
+            return;
+        }
+        // In reading mode, copying code is still available without editing.
         let rect = out.response.rect;
         let id = ui.id().with(("code", i));
         let copied_at: Option<f64> = ui.data(|d| d.get_temp(id));
@@ -1715,12 +1709,6 @@ impl Page<'_> {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(1450));
             }
-            if !self.readonly && tool(ui, 1, Icon::Pencil, if self.et { "Muuda" } else { "Edit" }) {
-                edit = true;
-            }
-        }
-        if edit {
-            self.expression = Some(b.clone());
         }
     }
     // Label normally skips selection handling outside the clip rect. egui then
@@ -1742,7 +1730,7 @@ impl Page<'_> {
             rows.start = rows.start.min(i);
             rows.end = rows.end.max(i + 1);
         }
-        if visible || self.state.selected_rows.contains(&i) {
+        if self.state.tools.cells.is_none() && (visible || self.state.selected_rows.contains(&i)) {
             LabelSelectionState::label_text_selection(
                 ui,
                 &r,

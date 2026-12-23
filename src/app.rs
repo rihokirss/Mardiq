@@ -1,3 +1,5 @@
+#[path = "objects.rs"]
+mod objects;
 #[path = "ribbon.rs"]
 mod ribbon;
 #[path = "shell.rs"]
@@ -136,7 +138,21 @@ enum Pending {
     Open,
     Path(PathBuf),
 }
+impl Expression {
+    fn new(block: Block) -> Self {
+        let text = block.text.clone();
+        let diagram =
+            matches!(&block.kind,Kind::Code(s) if s.trim().eq_ignore_ascii_case("mermaid"))
+                .then(|| crate::diagram::Editor::new(&text));
+        Self {
+            block,
+            text,
+            diagram,
+        }
+    }
+}
 struct Expression {
+    diagram: Option<crate::diagram::Editor>,
     block: Block,
     text: String,
 }
@@ -247,6 +263,7 @@ pub struct App {
     focus_find: bool,
     source_cursor: Option<usize>,
     menu_link: Option<ribbon::LinkForm>,
+    insert_at: Option<usize>,
     table: Option<(usize, usize, bool)>,
     expression: Option<Expression>,
     pdf_dialog: Option<pdf::Settings>,
@@ -311,6 +328,7 @@ impl App {
             focus_find: false,
             source_cursor: None,
             menu_link: None,
+            insert_at: None,
             table: None,
             expression: None,
             pdf_dialog: None,
@@ -404,6 +422,7 @@ impl App {
                     {
                         self.go(b.location(&self.doc.text, 0, false), true, Jump::Near);
                         self.reading.active = Some(ix);
+                        self.reading.tools.select(ix);
                     }
                 }
                 ("dirty", _) => {
@@ -495,6 +514,7 @@ impl App {
         self.draft_due = None;
     }
     fn changed(&mut self, s: String) {
+        self.reading.tools.reset();
         let ix = self.reading.active;
         let old_words = ix
             .and_then(|i| self.rows.get(i))
@@ -579,6 +599,7 @@ impl App {
         self.doc = doc;
         self.theme = self.prefs.for_doc(&self.doc.key(), self.dark);
         self.reading = Reading::default();
+        self.insert_at = None;
         self.reading.go(0, Jump::Top);
         self.source_cursor = None;
         self.read_only = self.doc.opens_in_reading_view(None);
@@ -588,6 +609,7 @@ impl App {
         self.searched = None;
         self.expression = None;
         self.menu_link = None;
+        self.table = None;
         self.draft_due = None;
         self.outline_at = None;
         self.reparse();
@@ -660,6 +682,7 @@ impl App {
         }
     }
     fn go(&mut self, at: usize, activate: bool, how: Jump) {
+        self.reading.tools.reset();
         self.reading.caret = self
             .doc
             .text
@@ -807,15 +830,7 @@ impl App {
         };
         let Some(b) = self.rows.get(ix) else { return };
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        if matches!(b.kind, Kind::Image(_)) {
-            if key(Key::Delete) {
-                if let Some(id) = self.reading.edit_id {
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                }
-                self.delete_object(ix);
-            } else if key(Key::Enter) {
-                self.object_action(ix, reader::ObjectAction::Edit);
-            }
+        if reader::solid(b) && !matches!(b.kind, Kind::Cell { .. }) {
             return;
         }
         if b.indent > 0 && !matches!(b.kind, Kind::Cell { .. }) {
@@ -832,14 +847,10 @@ impl App {
         } else {
             None
         };
-        if let Some(ix) = target
-            && let Some(row) = self.rows.get(ix)
+        if let Some(next) = target
+            && next < self.rows.len()
         {
-            self.go(
-                row.spans.first().map_or(row.range.start, |s| s.src.start),
-                true,
-                Jump::Near,
-            );
+            self.move_to(next);
             return;
         }
         // Backspace at the start of a paragraph joins it to the one above.
@@ -1014,9 +1025,11 @@ impl App {
                 return;
             }
             if self.menu_link.take().is_some() || self.table.take().is_some() {
+                self.insert_at = None;
                 return;
             }
             if self.expression.is_some() {
+                self.insert_at = None;
                 self.expression = None
             } else if self.find {
                 self.close_find()
@@ -1024,6 +1037,18 @@ impl App {
                 self.gallery = false;
                 self.style_edit = None;
                 self.sample = false
+            } else if self.reading.tools.show
+                || self.reading.tools.gap.is_some()
+                || self.reading.tools.menu_gap.is_some()
+            {
+                self.reading.tools.reset();
+                self.reading.selection = None;
+                self.reading.focus_caret = None;
+                self.reading.active = None;
+                if let Some(id) = self.reading.edit_id.take() {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                return;
             } else if self.focus {
                 self.focus = false
             } else if matches!(self.doc.origin, Origin::Host { .. }) {
@@ -1056,6 +1081,7 @@ impl App {
             self.request(Pending::New, ctx)
         }
         if key(ctrl, Key::F) {
+            self.reading.tools.reset();
             self.find = true;
             self.focus_find = true;
         }
@@ -1084,6 +1110,15 @@ impl App {
             && ctx.input(|i|i.events.iter().any(|e| matches!(e,Event::Key{key:Key::V,pressed:false,modifiers,..} if modifiers.command)))
             && let Err(e)=self.paste_picture() {
             self.fail(e);
+        }
+        if !self.sample && !self.gallery && !ctx.memory(|m| m.has_focus(Id::new("document-find"))) {
+            if !self.read_only && key(ctrl, Key::Enter) {
+                self.page_break();
+                return;
+            }
+            if !self.source && self.object_keys(ctx) {
+                return;
+            }
         }
         self.block_keys(ctx);
         if !self.read_only {
@@ -1248,14 +1283,11 @@ impl App {
         let change = page.change.take();
         let cell_spaces = page.state.cell_spaces.take();
         if let Some((ix, action)) = page.state.object_action.take() {
-            self.object_action(ix, action);
+            self.object_action(ui.ctx(), ix, action);
             return;
         }
         if let Some(block) = expression {
-            self.expression = Some(Expression {
-                text: block.text.clone(),
-                block,
-            });
+            self.expression = Some(Expression::new(block));
         }
         if let Some(s) = change {
             self.changed(s);

@@ -309,7 +309,7 @@ impl Export {
             let block = match &b.kind {
                 Kind::Body if b.range.is_empty() && b.text.is_empty() => json!({"kind":"space"}),
                 Kind::Rule => json!({"kind":"rule"}),
-                Kind::Code(lang) if lang.trim() == "mermaid" => {
+                Kind::Code(lang) if lang.trim().eq_ignore_ascii_case("mermaid") => {
                     json!({"kind":"image","path":files.add(Media::Diagram(b.text.clone()))?})
                 }
                 Kind::Code(lang) => json!({"kind":"code","text":b.text.trim_end(),"lang":lang}),
@@ -326,8 +326,8 @@ impl Export {
                 Kind::Heading(n) => {
                     json!({"kind":"heading","level":n,"number":b.number,"runs":self.inline(b,&mut files)?})
                 }
-                _ if b.text.trim() == "<!-- pagebreak -->" => json!({"kind":"break"}),
-                _ if b.text.trim() == "<!-- toc -->" => json!({"kind":"toc"}),
+                Kind::PageBreak => json!({"kind":"break"}),
+                Kind::Toc => json!({"kind":"toc"}),
                 _ => {
                     let prefix = b
                         .task

@@ -298,204 +298,231 @@ impl App {
         let et = self.prefs.et;
         let l = |a: &'static str, b: &'static str| if et { a } else { b };
         ui::popup(t, id, &more, |ui| {
-            ui.set_width(264.);
-            ui.spacing_mut().item_spacing.y = 1.;
-            let close = |ui: &mut Ui| Popup::close_id(ui.ctx(), id);
-            if ui::menu_item(
-                ui,
-                t,
-                Some(Icon::FilePlus),
-                l("Uus dokument", "New document"),
-                "Ctrl+N",
-                false,
-            ) {
-                close(ui);
-                self.request(Pending::New, ctx)
-            }
-            if ui::menu_item(
-                ui,
-                t,
-                Some(Icon::FolderOpen),
-                l("Ava fail…", "Open file…"),
-                "Ctrl+O",
-                false,
-            ) {
-                close(ui);
-                self.request(Pending::Open, ctx)
-            }
-            let current = self.doc.key();
-            let recent: Vec<String> = self
-                .prefs
-                .recent
-                .iter()
-                .filter(|p| **p != current)
-                .take(5)
-                .cloned()
-                .collect();
-            if !recent.is_empty() {
-                ui::hairline(ui, t);
-                for path in recent {
-                    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
-                    let top = ui.cursor().min;
-                    if ui::menu_item(ui, t, Some(Icon::FileText), &name, "", false) {
+            ui.set_width(274.);
+            ui.set_max_height((ctx.content_rect().height() - 72.).max(100.));
+            ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 72.).max(100.))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    ui::caption(ui, t, l("Fail", "File"));
+                    let close = |ui: &mut Ui| Popup::close_id(ui.ctx(), id);
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::FilePlus),
+                        l("Uus dokument", "New document"),
+                        "Ctrl+N",
+                        false,
+                    ) {
                         close(ui);
-                        self.request(Pending::Path(PathBuf::from(&path)), ctx)
+                        self.request(Pending::New, ctx)
                     }
-                    let row = Rect::from_min_size(top, vec2(ui.min_rect().width(), 30.));
-                    if ui.rect_contains_pointer(row) {
-                        Tooltip::always_open(
-                            ctx.clone(),
-                            ui.layer_id(),
-                            Id::new(&path),
-                            PopupAnchor::Pointer,
-                        )
-                        .show(|ui| ui.label(&path));
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::FolderOpen),
+                        l("Ava fail…", "Open file…"),
+                        "Ctrl+O",
+                        false,
+                    ) {
+                        close(ui);
+                        self.request(Pending::Open, ctx)
                     }
-                }
-            }
-            ui::hairline(ui, t);
-            if ui::menu_item(
-                ui,
-                t,
-                Some(Icon::Save),
-                l("Salvesta", "Save"),
-                "Ctrl+S",
-                false,
-            ) {
-                close(ui);
-                self.save_or_report(false)
-            }
-            if ui::menu_item(
-                ui,
-                t,
-                Some(Icon::Copy),
-                l("Salvesta koopia…", "Save a copy…"),
-                "Ctrl+Shift+S",
-                false,
-            ) {
-                close(ui);
-                self.save_or_report(true)
-            }
-            if ui::menu_item(
-                ui,
-                t,
-                Some(Icon::FileText),
-                l("Ekspordi PDF-iks…", "Export PDF…"),
-                "Ctrl+P",
-                false,
-            ) {
-                close(ui);
-                self.start_pdf();
-            }
-            ui::hairline(ui, t);
-            ui.horizontal(|ui| {
-                ui.add_space(10.);
-                ui.label(l("Keel", "Language"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let items = [(Icon::Type, "Eesti"), (Icon::Type, "English")];
-                    ui.add_space(2.);
-                    if let Some(i) =
-                        language_switch(ui, t, &items.map(|(_, n)| n), usize::from(!et))
-                    {
-                        self.prefs.et = i == 0;
-                        self.prefs_save();
+                    let current = self.doc.key();
+                    let recent: Vec<String> = self
+                        .prefs
+                        .recent
+                        .iter()
+                        .filter(|p| **p != current)
+                        .take(5)
+                        .cloned()
+                        .collect();
+                    if !recent.is_empty() {
+                        let expanded = id.with("recent");
+                        let open = ui.data(|d| d.get_temp::<bool>(expanded).unwrap_or_default());
+                        if ui::menu_item(
+                            ui,
+                            t,
+                            Some(if open {
+                                Icon::ChevronUp
+                            } else {
+                                Icon::ChevronDown
+                            }),
+                            l("Viimatised failid", "Recent files"),
+                            "",
+                            false,
+                        ) {
+                            ui.data_mut(|d| d.insert_temp(expanded, !open));
+                        }
+                        if open {
+                            for path in recent {
+                                let name =
+                                    path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
+                                let top = ui.cursor().min;
+                                if ui::menu_item(ui, t, Some(Icon::FileText), &name, "", false) {
+                                    close(ui);
+                                    self.request(Pending::Path(PathBuf::from(&path)), ctx)
+                                }
+                                let row =
+                                    Rect::from_min_size(top, vec2(ui.min_rect().width(), 30.));
+                                if ui.rect_contains_pointer(row) {
+                                    Tooltip::always_open(
+                                        ctx.clone(),
+                                        ui.layer_id(),
+                                        Id::new(&path),
+                                        PopupAnchor::Pointer,
+                                    )
+                                    .show(|ui| ui.label(&path));
+                                }
+                            }
+                        }
                     }
-                });
-            });
-            #[cfg(windows)]
-            {
-                ui::hairline(ui, t);
-                if ui::menu_item(
-                    ui,
-                    t,
-                    Some(Icon::Settings2),
-                    l("Markdowni failiseosed…", "Markdown file associations…"),
-                    "",
-                    false,
-                ) {
-                    close(ui);
-                    if let Err(e) =
-                        open::that_detached("ms-settings:defaultapps?registeredAppUser=Mardiq")
-                    {
-                        self.fail(e)
+                    ui::hairline(ui, t);
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::Save),
+                        l("Salvesta", "Save"),
+                        "Ctrl+S",
+                        false,
+                    ) {
+                        close(ui);
+                        self.save_or_report(false)
                     }
-                }
-            }
-            ui::hairline(ui, t);
-            ui.horizontal(|ui| {
-                ui.add_space(10.);
-                ui.label(
-                    RichText::new(format!("Mardiq {}", update::VERSION))
-                        .size(12.)
-                        .color(t.faint()),
-                );
-                #[cfg(windows)]
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    use update::CheckStatus;
-                    let enabled = !matches!(
-                        self.updates.manual_status(),
-                        CheckStatus::Disabled | CheckStatus::Checking
-                    );
-                    if ui
-                        .add_enabled_ui(enabled, |ui| {
-                            ui::button(
-                                ui,
-                                t,
-                                None,
-                                l("Kontrolli uuendusi", "Check for updates"),
-                                Tone::Soft,
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        self.updates.check_now();
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::Copy),
+                        l("Salvesta koopia…", "Save a copy…"),
+                        "Ctrl+Shift+S",
+                        false,
+                    ) {
+                        close(ui);
+                        self.save_or_report(true)
                     }
-                });
-            });
-            #[cfg(windows)]
-            {
-                use update::CheckStatus;
-                let message = match self.updates.manual_status() {
-                    CheckStatus::Idle => None,
-                    CheckStatus::Disabled => Some(l(
-                        "Uuenduste kontroll on välja lülitatud.",
-                        "Update checks are disabled.",
-                    )),
-                    CheckStatus::Checking => {
-                        Some(l("Kontrollin uuendusi…", "Checking for updates…"))
+                    if ui::menu_item(
+                        ui,
+                        t,
+                        Some(Icon::FileText),
+                        l("Ekspordi PDF-iks…", "Export PDF…"),
+                        "Ctrl+P",
+                        false,
+                    ) {
+                        close(ui);
+                        self.start_pdf();
                     }
-                    CheckStatus::Current => Some(l(
-                        "Kasutad uusimat versiooni.",
-                        "You're using the latest version.",
-                    )),
-                    CheckStatus::Ready => Some(l(
-                        "Uuendus paigaldatakse sulgemisel.",
-                        "The update will install on close.",
-                    )),
-                    CheckStatus::Busy => Some(l(
-                        "Teine Mardiqi aken juba kontrollib uuendusi.",
-                        "Another Mardiq window is checking for updates.",
-                    )),
-                    CheckStatus::InstallFailed => Some(l(
-                        "Uuenduse paigaldamine ebaõnnestus.",
-                        "The update could not be installed.",
-                    )),
-                    CheckStatus::Failed => Some(l(
-                        "Uuenduste kontroll ebaõnnestus.",
-                        "Could not check for updates.",
-                    )),
-                };
-                if let Some(message) = message {
+                    ui::hairline(ui, t);
+                    ui::caption(ui, t, l("Sätted", "Settings"));
                     ui.horizontal(|ui| {
                         ui.add_space(10.);
-                        ui.add(
-                            Label::new(RichText::new(message).size(12.).color(t.muted())).wrap(),
-                        );
+                        ui.label(l("Keel", "Language"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let items = [(Icon::Type, "Eesti"), (Icon::Type, "English")];
+                            ui.add_space(2.);
+                            if let Some(i) =
+                                language_switch(ui, t, &items.map(|(_, n)| n), usize::from(!et))
+                            {
+                                self.prefs.et = i == 0;
+                                self.prefs_save();
+                            }
+                        });
                     });
-                }
-            }
-            ui.add_space(2.);
+                    #[cfg(windows)]
+                    {
+                        ui::hairline(ui, t);
+                        if ui::menu_item(
+                            ui,
+                            t,
+                            Some(Icon::Settings2),
+                            l("Markdowni failiseosed…", "Markdown file associations…"),
+                            "",
+                            false,
+                        ) {
+                            close(ui);
+                            if let Err(e) = open::that_detached(
+                                "ms-settings:defaultapps?registeredAppUser=Mardiq",
+                            ) {
+                                self.fail(e)
+                            }
+                        }
+                    }
+                    ui::hairline(ui, t);
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.);
+                        ui.label(
+                            RichText::new(format!("Mardiq {}", update::VERSION))
+                                .size(12.)
+                                .color(t.faint()),
+                        );
+                        #[cfg(windows)]
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            use update::CheckStatus;
+                            let enabled = !matches!(
+                                self.updates.manual_status(),
+                                CheckStatus::Disabled | CheckStatus::Checking
+                            );
+                            if ui
+                                .add_enabled_ui(enabled, |ui| {
+                                    ui::button(
+                                        ui,
+                                        t,
+                                        None,
+                                        l("Kontrolli uuendusi", "Check for updates"),
+                                        Tone::Soft,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                self.updates.check_now();
+                            }
+                        });
+                    });
+                    #[cfg(windows)]
+                    {
+                        use update::CheckStatus;
+                        let message = match self.updates.manual_status() {
+                            CheckStatus::Idle => None,
+                            CheckStatus::Disabled => Some(l(
+                                "Uuenduste kontroll on välja lülitatud.",
+                                "Update checks are disabled.",
+                            )),
+                            CheckStatus::Checking => {
+                                Some(l("Kontrollin uuendusi…", "Checking for updates…"))
+                            }
+                            CheckStatus::Current => Some(l(
+                                "Kasutad uusimat versiooni.",
+                                "You're using the latest version.",
+                            )),
+                            CheckStatus::Ready => Some(l(
+                                "Uuendus paigaldatakse sulgemisel.",
+                                "The update will install on close.",
+                            )),
+                            CheckStatus::Busy => Some(l(
+                                "Teine Mardiqi aken juba kontrollib uuendusi.",
+                                "Another Mardiq window is checking for updates.",
+                            )),
+                            CheckStatus::InstallFailed => Some(l(
+                                "Uuenduse paigaldamine ebaõnnestus.",
+                                "The update could not be installed.",
+                            )),
+                            CheckStatus::Failed => Some(l(
+                                "Uuenduste kontroll ebaõnnestus.",
+                                "Could not check for updates.",
+                            )),
+                        };
+                        if let Some(message) = message {
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.);
+                                ui.add(
+                                    Label::new(RichText::new(message).size(12.).color(t.muted()))
+                                        .wrap(),
+                                );
+                            });
+                        }
+                    }
+                    ui.add_space(2.);
+                });
         });
     }
     pub(super) fn status(&mut self, root: &mut Ui, t: &Theme) {
@@ -773,19 +800,6 @@ impl App {
                         ui.add_space((left - 9.).max(10.));
                         self.ribbon(ui, t);
                     });
-                    if self
-                        .reading
-                        .active
-                        .and_then(|i| self.rows.get(i))
-                        .is_some_and(|b| matches!(b.kind, Kind::Cell { .. }))
-                        && !self.source
-                    {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.;
-                            ui.add_space((left - 9.).max(10.));
-                            self.table_tools(ui, t);
-                        });
-                    }
                     ui.add_space(6.);
                 }
                 let reading = if self.sample {
@@ -820,6 +834,7 @@ impl App {
                     reading.scroll_selection(ui);
                 });
                 self.scrolled = out.state.offset.y > 1.;
+                self.object_bar(ctx, t, out.inner_rect);
                 if self.find {
                     self.find_bar(ctx, t, out.inner_rect);
                 }
@@ -1109,59 +1124,74 @@ impl App {
         self.insert_dialogs(ctx, t);
         if let Some(mut e) = self.expression.take() {
             let mut keep = true;
-            let width = (ctx.content_rect().width() - 120.).clamp(420., 880.);
+            let width = (ctx.content_rect().width() - 72.)
+                .clamp(240., if e.diagram.is_some() { 1080. } else { 880. });
             modal(ctx, t, "expression", width, |ui| {
                 let b = &e.block;
-                title(
-                    ui,
-                    match &b.kind {
-                        Kind::Math(_) => l("Valem", "Equation"),
-                        Kind::Code(s) if s.eq_ignore_ascii_case("mermaid") => {
-                            l("Diagramm", "Diagram")
-                        }
-                        _ => l("Koodiplokk", "Code block"),
-                    },
-                );
-                ui.add_space(4.);
-                let preview = match &b.kind {
-                    Kind::Math(d) => Some(Media::Formula(e.text.clone(), *d)),
-                    Kind::Code(s) if s.eq_ignore_ascii_case("mermaid") => {
-                        Some(Media::Diagram(e.text.clone()))
-                    }
-                    _ => None,
-                };
-                let editor = |ui: &mut Ui, text: &mut String| {
-                    Frame::new()
-                        .fill(color(t.code))
-                        .corner_radius(9)
-                        .inner_margin(12)
-                        .show(ui, |ui| {
-                            ScrollArea::vertical().max_height(340.).show(ui, |ui| {
-                                ui.add(
-                                    TextEdit::multiline(text)
-                                        .code_editor()
-                                        .frame(Frame::NONE)
-                                        .desired_rows(10)
-                                        .desired_width(f32::INFINITY),
-                                );
+                if let Some(editor) = &mut e.diagram {
+                    let h = (ctx.content_rect().height() - 190.).clamp(175., 640.);
+                    editor.show(ui, t, et, &mut e.text, &mut self.media, h);
+                } else {
+                    title(
+                        ui,
+                        match &b.kind {
+                            Kind::Math(_) => l("Valem", "Equation"),
+                            _ => l("Koodiplokk", "Code block"),
+                        },
+                    );
+                    ui.add_space(4.);
+                    let preview = match &b.kind {
+                        Kind::Math(d) => Some(Media::Formula(e.text.clone(), *d)),
+                        _ => None,
+                    };
+                    let editor = |ui: &mut Ui, text: &mut String| {
+                        Frame::new()
+                            .fill(color(t.code))
+                            .corner_radius(9)
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ScrollArea::vertical().max_height(340.).show(ui, |ui| {
+                                    ui.add(
+                                        TextEdit::multiline(text)
+                                            .code_editor()
+                                            .frame(Frame::NONE)
+                                            .desired_rows(10)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                            });
+                    };
+                    if let Some(m) = preview {
+                        ui.columns(2, |cols| {
+                            editor(&mut cols[0], &mut e.text);
+                            cols[1].vertical_centered(|ui| {
+                                ui.add_space(12.);
+                                self.media.display(ui, m, t, &e.text);
                             });
                         });
-                };
-                if let Some(m) = preview {
-                    ui.columns(2, |cols| {
-                        editor(&mut cols[0], &mut e.text);
-                        cols[1].vertical_centered(|ui| {
-                            ui.add_space(12.);
-                            self.media.display(ui, m, t, &e.text);
-                        });
-                    });
-                } else {
-                    editor(ui, &mut e.text);
+                    } else {
+                        editor(ui, &mut e.text);
+                    }
                 }
                 actions(ui, |ui| {
-                    if ui::button(ui, t, None, l("Rakenda", "Apply"), Tone::Primary).clicked() {
-                        let s = b.edit(&self.doc.text, &e.text);
-                        self.changed(s);
+                    let ready = e.diagram.as_ref().is_none_or(|editor| editor.ready());
+                    if ui
+                        .add_enabled_ui(ready, |ui| {
+                            ui::button(ui, t, None, l("Rakenda", "Apply"), Tone::Primary)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        if e.diagram.is_some() && e.block.range.is_empty() {
+                            self.insert_block(&format!("~~~mermaid\n{}\n~~~", e.text.trim_end()));
+                        } else if e.text != e.block.text {
+                            if matches!(e.block.kind, Kind::Code(_)) && !e.text.ends_with('\n') {
+                                e.text.push('\n');
+                            }
+                            let s = e.block.edit(&self.doc.text, &e.text);
+                            self.changed(s);
+                            self.reparse();
+                        }
                         keep = false;
                     }
                     if ui::button(ui, t, None, l("Tühista", "Cancel"), Tone::Ghost).clicked() {
@@ -1171,6 +1201,8 @@ impl App {
             });
             if keep {
                 self.expression = Some(e);
+            } else {
+                self.insert_at = None;
             }
         }
     }

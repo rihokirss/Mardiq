@@ -136,7 +136,7 @@ impl App {
             pos..pos
         }
     }
-    fn formatted(&mut self, text: String, at: usize) {
+    pub(super) fn formatted(&mut self, text: String, at: usize) {
         self.reading.selection = None;
         self.changed(text);
         self.reparse();
@@ -247,42 +247,41 @@ impl App {
             editing: false,
         });
     }
-    fn insert_block(&mut self, s: &str) {
-        let r = self.target_range(false);
+    pub(super) fn new_diagram(&mut self) {
+        let text = self
+            .tr(
+                "flowchart LR\n  A[Algus] --> B[Lõpp]\n",
+                "flowchart LR\n  A[Start] --> B[End]\n",
+            )
+            .to_owned();
+        self.expression = Some(Expression::new(Block {
+            kind: Kind::Code("mermaid".into()),
+            text,
+            ..Default::default()
+        }));
+    }
+    pub(super) fn insert_block(&mut self, s: &str) {
+        let ix = self.reading.active.unwrap_or(self.reading.first);
         let at = self
-            .rows
-            .get(self.reading.active.unwrap_or(self.reading.first))
-            .map_or(r.end, |b| b.range.end)
-            .min(self.doc.text.len());
-        let at = self.doc.text[at..]
-            .find('\n')
-            .filter(|_| at > 0 && !self.doc.text[..at].ends_with('\n'))
-            .map_or(at, |n| at + n);
-        let eol = if self.doc.text.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        let before = if at == 0
-            || self.doc.text[..at].ends_with("\n\n")
-            || self.doc.text[..at].ends_with("\r\n\r\n")
-        {
-            String::new()
-        } else if self.doc.text[..at].ends_with('\n') {
-            eol.into()
-        } else {
-            eol.repeat(2)
-        };
-        let body = s.replace('\n', eol);
-        let mut out = self.doc.text.to_string();
-        out.insert_str(at, &format!("{before}{body}{eol}{eol}"));
+            .insert_at
+            .take()
+            .or(self.reading.tools.gap)
+            .unwrap_or_else(|| {
+                if self.source || ix >= self.rows.len() {
+                    self.target_range(false).end
+                } else {
+                    reader::extent(&self.doc.text, &self.rows, ix).end
+                }
+            });
+        let (next, start) = formatting::insert_at(&self.doc.text, at, s);
+        let body = &next[start..];
         let skip = if body.starts_with(crate::tables::NO_HEADER) {
-            crate::tables::NO_HEADER.len() + eol.len()
+            body.find('|').unwrap_or(0)
         } else {
             0
         };
         let cell = usize::from(body[skip..].starts_with('|'));
-        self.formatted(out, at + before.len() + skip + cell);
+        self.formatted(next, start + skip + cell);
     }
     pub(super) fn paste_picture(&mut self) -> Result<()> {
         let Some(image) = crate::pictures::clipboard()? else {
@@ -303,6 +302,10 @@ impl App {
         };
         let relative = crate::pictures::save_png(path, image)?;
         let md = format!("![{}]({relative})", self.tr("Pilt", "Image"));
+        if self.reading.tools.gap.is_some() && !self.source {
+            self.insert_block(&md);
+            return Ok(());
+        }
         let mut range = self.target_range(false);
         let mut standalone = !self.source;
         if !self.source {
@@ -321,215 +324,6 @@ impl App {
         let (s, at) = crate::pictures::insert(&self.doc.text, range, &md, standalone);
         self.formatted(s, at);
         Ok(())
-    }
-    pub(super) fn object_action(&mut self, ix: usize, action: reader::ObjectAction) {
-        use reader::ObjectAction::*;
-        let Some(b) = self.rows.get(ix) else {
-            return;
-        };
-        match action {
-            Delete => self.delete_object(ix),
-            Duplicate => {
-                let Some(range) = self.object_range(ix) else {
-                    return;
-                };
-                let nl = if self.doc.text.contains("\r\n") {
-                    "\r\n"
-                } else {
-                    "\n"
-                };
-                let raw = self.doc.text[range.clone()].trim_end_matches(['\r', '\n']);
-                let at = range.start + raw.len();
-                let mut next = self.doc.text.to_string();
-                next.insert_str(at, &format!("{nl}{nl}{raw}"));
-                self.formatted(next, at + 2 * nl.len());
-            }
-            Table(action) => {
-                if let Some(table) = crate::tables::Selection::at(&self.rows, ix) {
-                    self.change_table(&table, action);
-                }
-            }
-            Edit => match &b.kind {
-                Kind::Cell { .. } => {
-                    self.go(b.location(&self.doc.text, 0, false), true, Jump::Near)
-                }
-                Kind::Image(path) => {
-                    let (placement, from) =
-                        crate::pictures::Placement::at(&self.doc.text, b.range.start);
-                    self.menu_link = Some(LinkForm {
-                        text: b.text.clone(),
-                        target: path.clone(),
-                        image: true,
-                        range: from..b.range.end,
-                        placement,
-                        editing: true,
-                    });
-                }
-                Kind::Code(_) | Kind::Math(_) => {
-                    self.expression = Some(Expression {
-                        text: b.text.clone(),
-                        block: b.clone(),
-                    })
-                }
-                _ => {
-                    let end = b.range.start
-                        + self.doc.text[b.range.clone()]
-                            .trim_end_matches(['\n', '\r'])
-                            .len();
-                    let range = b.range.start..end;
-                    let (s, at) = if b.quote.is_some() {
-                        formatting::quote(&self.doc.text, range, true)
-                    } else {
-                        formatting::lines(&self.doc.text, range, "")
-                    };
-                    self.formatted(s, at);
-                }
-            },
-        }
-    }
-    fn object_range(&self, ix: usize) -> Option<Range<usize>> {
-        let b = self.rows.get(ix)?;
-        Some(match &b.kind {
-            Kind::Cell { table, .. } => {
-                crate::tables::marker(&self.doc.text, table.start).map_or(table.start, |r| r.start)
-                    ..table.end
-            }
-            Kind::Image(_) => {
-                crate::pictures::Placement::at(&self.doc.text, b.range.start).1..b.range.end
-            }
-            Kind::Rule | Kind::Code(_) | Kind::Math(_) => b.range.clone(),
-            _ => return None,
-        })
-    }
-    pub(super) fn delete_object(&mut self, ix: usize) {
-        let Some(range) = self.object_range(ix) else {
-            return;
-        };
-        let (next, at) = formatting::remove_object(&self.doc.text, range);
-        self.reading.active = None;
-        self.reading.edit_id = None;
-        self.reading.focus_caret = None;
-        self.reading.selection = None;
-        self.changed(next);
-        self.reparse();
-        self.reading.heights.truncate(ix);
-        self.go(at, true, Jump::Near);
-        self.say(self.tr(
-            "Eemaldatud  ·  Ctrl+Z võtab tagasi",
-            "Removed  ·  Ctrl+Z to undo",
-        ));
-    }
-
-    pub(super) fn table_tools(&mut self, ui: &mut Ui, t: &Theme) {
-        use crate::tables::{Action::*, Selection};
-        if self.source {
-            return;
-        }
-        let Some(ix) = self.reading.active else {
-            return;
-        };
-        let Some(table) = Selection::at(&self.rows, ix) else {
-            return;
-        };
-        let et = self.prefs.et;
-        let l = |e, a| if et { e } else { a };
-        let mut action = None;
-        let mut delete = false;
-        Frame::new()
-            .fill(t.surface())
-            .corner_radius(9)
-            .inner_margin(Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(2., 3.);
-                    ui.spacing_mut().button_padding = vec2(4., 3.);
-                    let mut header = table.header;
-                    if ui
-                        .checkbox(&mut header, l("Päiserida", "Header row"))
-                        .changed()
-                    {
-                        action = Some(Header);
-                    }
-                    for (title, n, count, first, second, remove, tip) in [
-                        (
-                            l("Rida", "Row"),
-                            table.row,
-                            table.rows,
-                            (l("Üles", "Above"), RowBefore),
-                            (l("Alla", "Below"), RowAfter),
-                            RemoveRow,
-                            l("Kustuta rida", "Delete row"),
-                        ),
-                        (
-                            l("Veerg", "Column"),
-                            table.col,
-                            table.cols,
-                            (l("Vasakule", "Left"), ColumnBefore),
-                            (l("Paremale", "Right"), ColumnAfter),
-                            RemoveColumn,
-                            l("Kustuta veerg", "Delete column"),
-                        ),
-                    ] {
-                        divider(ui, t);
-                        ui::caption(ui, t, &format!("{title} {}", n + 1));
-                        for (label, cmd) in [first, second] {
-                            if ui
-                                .add(
-                                    Button::image_and_text(
-                                        Icon::Plus.image(t.muted(), 14.),
-                                        RichText::new(label).font(ui::semi(12.5)),
-                                    )
-                                    .gap(3.)
-                                    .min_size(vec2(0., 27.)),
-                                )
-                                .clicked()
-                            {
-                                action = Some(cmd);
-                            }
-                        }
-                        if ui
-                            .add_enabled_ui(count > 1, |ui| {
-                                ui::icon_button(ui, t, Icon::Trash, tip, false)
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            action = Some(remove);
-                        }
-                    }
-                    divider(ui, t);
-                    delete = ui::button(
-                        ui,
-                        t,
-                        Some(Icon::Trash),
-                        l("Kustuta tabel", "Delete table"),
-                        Tone::Ghost,
-                    )
-                    .clicked();
-                });
-            });
-        if delete {
-            self.delete_object(ix);
-        } else if let Some(action) = action {
-            self.change_table(&table, action);
-        }
-    }
-    fn change_table(&mut self, table: &crate::tables::Selection, action: crate::tables::Action) {
-        let l = |e, a| if self.prefs.et { e } else { a };
-        if let Some((next, target)) = table.edit(&self.doc.text, action) {
-            self.reading.selection = None;
-            self.changed(next);
-            self.reparse();
-            self.reading.heights.truncate(table.first);
-            if let Some(cell) = self.rows.get(target) {
-                self.go(cell.location(&self.doc.text, 0, false), true, Jump::Near);
-            }
-        } else {
-            self.say(l(
-                "Muuda seda tabelit lähtekoodivaates",
-                "Edit this table in Source view",
-            ));
-        }
     }
     pub(super) fn ribbon(&mut self, ui: &mut Ui, t: &Theme) {
         let et = self.prefs.et;
@@ -793,6 +587,8 @@ impl App {
                             l("Eraldusjoon", "Divider"),
                             l("Allmärkus", "Footnote"),
                             l("Märkeruut", "Checkbox"),
+                            l("Sisukord", "Contents"),
+                            l("Leheküljepiir", "Page break"),
                         ];
                         let icons = [
                             Icon::Link,
@@ -805,6 +601,8 @@ impl App {
                             Icon::Minus,
                             Icon::Footprints,
                             Icon::Square,
+                            Icon::ListOrdered,
+                            Icon::PageBreak,
                         ];
                         match gallery(ui, t, &labels, 98., None, |ui, r, i, c| {
                             icons[i].paint(ui, r, c, 21.)
@@ -814,9 +612,7 @@ impl App {
                             Some(2) => self.table = Some((3, 4, true)),
                             Some(3) => self.insert_block("~~~rust\n// …\n~~~"),
                             Some(4) => self.insert_block("$$x^2$$"),
-                            Some(5) => {
-                                self.insert_block("~~~mermaid\nflowchart LR\n  A --> B\n~~~")
-                            }
+                            Some(5) => self.new_diagram(),
                             Some(6) => self.insert_block("> [!NOTE]\n> …"),
                             Some(7) => self.insert_block("---"),
                             Some(8) => {
@@ -831,6 +627,8 @@ impl App {
                                 self.formatted(s, at);
                             }
                             Some(9) => self.insert_checkbox(),
+                            Some(10) => self.insert_block("<!-- toc -->"),
+                            Some(11) => self.page_break(),
                             _ => {}
                         }
                     });
@@ -861,6 +659,7 @@ impl App {
             });
     }
     pub(super) fn after_history(&mut self) {
+        self.reading.tools.reset();
         self.reading.selection = None;
         self.reading.caret = self
             .doc
@@ -1022,6 +821,8 @@ impl App {
                                 let mut s = self.doc.text.to_string();
                                 s.replace_range(f.range.clone(), &(marker.clone() + &md));
                                 self.formatted(s, f.range.start + marker.len());
+                            } else if self.insert_at.is_some() {
+                                self.insert_block(&(marker + &md));
                             } else {
                                 let (s, at) = crate::pictures::insert(
                                     &self.doc.text,
@@ -1070,6 +871,7 @@ impl App {
             if keep {
                 self.menu_link = Some(f);
             } else {
+                self.insert_at = None;
                 ctx.data_mut(|d| d.remove::<usize>(Id::new("link-opened")));
             }
         }
@@ -1129,6 +931,8 @@ impl App {
             });
             if keep {
                 self.table = Some((cols, rows, header));
+            } else {
+                self.insert_at = None;
             }
         }
     }

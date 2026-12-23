@@ -15,6 +15,8 @@ pub enum Kind {
         align: Alignment,
     },
     Rule,
+    Toc,
+    PageBreak,
     Math(bool),
     Image(String),
 }
@@ -165,10 +167,15 @@ impl Block {
                 at = span.src.start + a;
             }
         }
+        let added = if matches!(self.kind, Kind::Cell { .. }) {
+            added.replace('\\', "\\\\").replace('|', "\\|")
+        } else {
+            added.to_owned()
+        };
         let added = if source.contains("\r\n") {
             added.replace("\r\n", "\n").replace('\n', "\r\n")
         } else {
-            added.to_owned()
+            added
         };
         out.insert_str(at, &added);
         out
@@ -178,7 +185,7 @@ pub fn parse(source: &str) -> Vec<Block> {
     parse_blocks(source, false)
 }
 
-pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
+pub fn parse_blocks(source: &str, _printing: bool) -> Vec<Block> {
     let opts = Options::ENABLE_GFM
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
@@ -412,13 +419,21 @@ pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
                 b.task = Some((r, on));
             }
             Event::Html(ref html)
-                if html.trim().is_empty() && active.as_ref().is_some_and(|b| b.text.is_empty()) => {
-            }
+                if html.trim().is_empty() && active.as_ref().is_none_or(|b| b.text.is_empty()) => {}
             Event::Html(ref html) | Event::InlineHtml(ref html)
                 if crate::pictures::Placement::parse(html).is_some() => {}
             Event::Html(ref html) if html.trim() == crate::tables::NO_HEADER => {}
             Event::Html(ref html)
-                if !printing && matches!(html.trim(), "<!-- pagebreak -->" | "<!-- toc -->") => {}
+                if matches!(html.trim(), "<!-- pagebreak -->" | "<!-- toc -->") =>
+            {
+                active = None;
+                let kind = if html.trim() == "<!-- toc -->" {
+                    Kind::Toc
+                } else {
+                    Kind::PageBreak
+                };
+                rows.push(make(kind, String::new()));
+            }
             Event::Text(_)
             | Event::Code(_)
             | Event::Html(_)
@@ -429,6 +444,17 @@ pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
                 let mut m = marks.last().unwrap().clone();
                 let mut sr = r.clone();
                 let s = match ev {
+                    Event::InlineHtml(s)
+                        if active
+                            .as_ref()
+                            .is_some_and(|b| matches!(b.kind, Kind::Cell { .. }))
+                            && matches!(
+                                s.to_ascii_lowercase().as_str(),
+                                "<br>" | "<br/>" | "<br />"
+                            ) =>
+                    {
+                        "\n".into()
+                    }
                     Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => s.to_string(),
                     Event::Code(s) => {
                         m.code = true;
@@ -489,7 +515,13 @@ pub fn parse_blocks(source: &str, printing: bool) -> Vec<Block> {
         !b.text.is_empty()
             || matches!(
                 b.kind,
-                Kind::Rule | Kind::Cell { .. } | Kind::Code(_) | Kind::Image(_) | Kind::Heading(_)
+                Kind::Rule
+                    | Kind::Toc
+                    | Kind::PageBreak
+                    | Kind::Cell { .. }
+                    | Kind::Code(_)
+                    | Kind::Image(_)
+                    | Kind::Heading(_)
             )
             || b.task.is_some()
             || (b.indent > 0 && !b.prefix.is_empty() && b.range.is_empty())
