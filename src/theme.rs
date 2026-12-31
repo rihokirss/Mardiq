@@ -2,7 +2,7 @@ use crate::document::{atomic_write, data_dir};
 use anyhow::{Result, ensure};
 use eframe::egui::{Color32, FontFamily};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Theme {
@@ -23,6 +23,10 @@ pub struct Theme {
 }
 impl Theme {
     pub fn all() -> Vec<Self> {
+        static ITK: LazyLock<Theme> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../assets/ITK.mardiq-theme.json"))
+                .expect("valid bundled ITK theme")
+        });
         // name, serif, paper, ink, accent, code, quote, line
         vec![
             (
@@ -95,6 +99,7 @@ impl Theme {
                 line,
             },
         )
+        .chain(std::iter::once(ITK.clone()))
         .collect()
     }
     pub fn validate(&self) -> Result<()> {
@@ -254,7 +259,15 @@ impl Preferences {
     }
     pub fn themes(&self) -> Vec<Theme> {
         let mut all = Theme::all();
-        all.extend(self.custom.iter().filter(|t| t.validate().is_ok()).cloned());
+        // Older profiles can contain an imported copy of a newer preset.
+        // Keep local edits and resolve the name identically in the UI and PDF.
+        for custom in self.custom.iter().filter(|t| t.validate().is_ok()) {
+            if let Some(preset) = all.iter_mut().find(|t| t.name == custom.name) {
+                preset.clone_from(custom);
+            } else {
+                all.push(custom.clone());
+            }
+        }
         all
     }
     pub fn for_doc(&self, id: &str, dark: bool) -> Theme {
@@ -316,6 +329,38 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn itk_is_available_without_import_and_keeps_customizations_on_upgrade() {
+        let name = "ITK · Seletuskiri";
+        let mut prefs = Preferences::default();
+        let source = format!("---\npdf-style: \"{name}\"\n---\n\n# Pealkiri");
+        let pdf = crate::pdf::Settings::new(&source, &prefs.for_doc("report", false)).unwrap();
+        assert!(pdf.report);
+        assert_eq!(pdf.style, name);
+        let preset = prefs
+            .themes()
+            .into_iter()
+            .find(|t| t.name == pdf.style)
+            .unwrap();
+        assert_eq!(preset.ink, [24, 40, 58]);
+        assert_eq!(
+            (preset.width, preset.spacing, preset.leading),
+            (760., 14., 1.65)
+        );
+        prefs
+            .per_file
+            .insert(Preferences::file_key("report", false), name.into());
+        assert!(prefs.for_doc("report", false) == preset);
+        let mut edited = preset.clone();
+        edited.size = 19.;
+        prefs.custom.push(edited.clone());
+        assert_eq!(prefs.themes().iter().filter(|t| t.name == name).count(), 1);
+        assert!(prefs.for_doc("report", false) == edited);
+        prefs.custom.clear();
+        assert!(prefs.for_doc("report", false) == preset);
+        assert_eq!(prefs.for_doc("other", false).name, "Stuudio");
+    }
+
     #[test]
     fn separate_day_and_night_document_styles() {
         let mut p = Preferences::default();

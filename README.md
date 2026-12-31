@@ -1,6 +1,6 @@
 # Mardiq
 
-Mardiq is a native Rust Markdown reader and editor for Windows 11 x64 and Linux x86-64. Open a Markdown file, edit its formatted text, or switch to source. The five reading styles, visual theme editor, equation renderer and Mermaid renderer work offline. The interface supports Estonian and English.
+Mardiq is a native Rust Markdown reader and editor for Windows 11 x64 and Linux x86-64. Open a Markdown file, edit its formatted text, or switch to source. The six reading styles, visual theme editor, equation renderer and Mermaid renderer work offline. The interface supports Estonian and English.
 
 You can also open Markdown files from [SuperCommander](https://github.com/rihokirss/SuperCommander), a dual-pane file manager for Windows. [Set up the integration](#supercommander) to read with F3 and edit with F4.
 
@@ -14,7 +14,7 @@ You can also open Markdown files from [SuperCommander](https://github.com/rihoki
 
 | Reading in dark mode | Searching Markdown source | Choosing a reading style |
 | --- | --- | --- |
-| [![Rust code, a Mermaid flowchart and an equation](docs/screenshots/reading.png)](docs/screenshots/reading.png) | [![Markdown source with a highlighted search result](docs/screenshots/source.png)](docs/screenshots/source.png) | [![The five reading styles alongside the handbook](docs/screenshots/styles.png)](docs/screenshots/styles.png) |
+| [![Rust code, a Mermaid flowchart and an equation](docs/screenshots/reading.png)](docs/screenshots/reading.png) | [![Markdown source with a highlighted search result](docs/screenshots/source.png)](docs/screenshots/source.png) | [![The six reading styles alongside the handbook](docs/screenshots/styles.png)](docs/screenshots/styles.png) |
 
 ## Run
 
@@ -51,6 +51,12 @@ The formatting ribbon provides paragraph and H1–H6 previews, bold, italic, str
 | Backspace at the start of a paragraph | Join it to the paragraph above |
 | Ctrl+Z / Ctrl+Y | Undo / redo in either view |
 | F11 / F10 | Focus mode / close |
+
+## ITK report style
+
+From Mardiq 0.2.12, choose **Reading styles → ITK · Seletuskiri** or select it under **Style** in the PDF export dialog (**Ctrl+P**). The report layout uses uppercase headings and justified paragraphs. Add your own logo in the export dialog. To save the style in a Markdown document, set `pdf-style: "ITK · Seletuskiri"` in its YAML front matter.
+
+For older versions with theme import, download [ITK.mardiq-theme.json](https://github.com/rihokirss/Mardiq/releases/download/v0.2.12/ITK.mardiq-theme.json) and choose **Reading styles → Import a style**.
 
 ## Page view
 

@@ -13,6 +13,8 @@ The two icons next to zoom on the status bar switch between continuous text and 
 
 Page view uses the PDF settings saved in the document. Use continuous view to edit images and diagrams.
 
+Choose **Reading styles → ITK · Seletuskiri** or select the same style when exporting a PDF (**Ctrl+P**). The report layout uses uppercase headings and justified paragraphs. Add a logo in the export dialog.
+
 ## Keyboard shortcuts
 
 ### Files and views

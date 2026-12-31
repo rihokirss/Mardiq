@@ -13,6 +13,8 @@ Olekuribal suumi kõrval on kaks vaateikooni. Vasak näitab pidevat teksti, pare
 
 Lehevaade kasutab dokumenti salvestatud PDF-i sätteid. Piltide ja diagrammide muutmiseks kasuta pidevat vaadet.
 
+Vali **Lugemisstiilid → ITK · Seletuskiri** või vali sama stiil PDF-i ekspordil (**Ctrl+P**). Seletuskirja kujundus kasutab suurtähtedega pealkirju ja rööpjoondatud teksti. Logo saad lisada ekspordiaknas.
+
 ## Kiirklahvid
 
 ### Failid ja vaated

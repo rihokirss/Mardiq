@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "ITK · Seletuskiri",
+  "serif": false,
+  "size": 16,
+  "leading": 1.65,
+  "width": 760,
+  "heading_scale": 1.0,
+  "spacing": 14,
+  "paper": [255, 255, 255],
+  "ink": [24, 40, 58],
+  "accent": [16, 73, 139],
+  "code": [246, 248, 251],
+  "quote": [228, 237, 247],
+  "line": [199, 215, 231]
+}

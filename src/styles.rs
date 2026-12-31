@@ -238,8 +238,10 @@ impl App {
             let r = (|| -> Result<()> {
                 let mut s: Theme = serde_json::from_slice(&fs::read(p)?)?;
                 s.validate()?;
-                s.name = self.prefs.unique(&s.name);
-                self.prefs.custom.push(s.clone());
+                if !self.prefs.themes().contains(&s) {
+                    s.name = self.prefs.unique(&s.name);
+                    self.prefs.custom.push(s.clone());
+                }
                 self.choose(s);
                 self.prefs.save()?;
                 Ok(())
